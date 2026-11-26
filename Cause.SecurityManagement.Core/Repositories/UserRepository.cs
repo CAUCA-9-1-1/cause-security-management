@@ -26,10 +26,7 @@ namespace Cause.SecurityManagement.Core.Repositories
 
         public IQueryable<TUser> GetActiveUsers()
         {
-            return context.Users
-                .Where(u => u.IsActive)
-                .Include(u => u.Groups)
-                .Include(u => u.Permissions);
+            return context.Users.Where(u => u.IsActive);
         }
 
         public TUser GetEntityById(Guid idUser)

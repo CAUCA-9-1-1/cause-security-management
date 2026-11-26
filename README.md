@@ -73,6 +73,36 @@ You may want to add users management feature to you application, so you will nee
 
 You can add whatever features you need to this file to the basic one that comes with it.
 
+#### Read endpoints removed
+`BaseUserManagementController` no longer exposes the `GetUsers` action (`GET` on the controller route) nor the `GetUser` action (`GET {userId}`), because they serialized the user entity. By default these were `GET api/users` and `GET api/users/{userId}`; if your subclass declares its own `[Route]`, as the example above does, the routes are the equivalent ones under it. Use the DTO-based controllers instead:
+
+| Need | Replacement |
+|------|-------------|
+| List users | `BaseUserListController` (OData `UserList` feed) |
+| Read one user | `BaseUserEditionController` (`GET UserEdition/{userId}`); your `ReadForEditionAsync` must leave `Login.Password` empty |
+| Search users | `BaseUserSearchController` (`POST UserSearch`) |
+| Current user | `MeController` (`GET api/Me`) |
+
+Migration notes:
+- If your controller subclass declares a `GetUsers` or `GetUser` method, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action returning the user entity.
+- `UserManagementService<TUser>.GetActiveUsers()` (through `UserRepository<TUser>.GetActiveUsers()`) no longer loads `Groups` and `Permissions`. The repository method is not virtual and the service's repository is a primary-constructor parameter a subclass cannot reach, so to get the navigations back, override `GetActiveUsers()` in your service and query through your own context:
+  ```cs
+  public class MyUserManagementService(/* base dependencies, */ MyDbContext context)
+      : UserManagementService<MyUser>(/* base dependencies */)
+  {
+      public override List<MyUser> GetActiveUsers()
+      {
+          return context.Users
+              .Where(user => user.IsActive)
+              .Include(user => user.Groups)
+              .Include(user => user.Permissions)
+              .ToList();
+      }
+  }
+  ```
+  This is for server-side use only: never return these entities from a controller action.
+- Never post a user read without its collections back to `SaveUser`. Permissions missing from the posted list are removed, and so are groups missing from it when the current user is allowed to manage that group. Omitting the property has the same effect as posting an empty list.
+
 ### Startup.cs
 You first need to inject security services  in `ConfigureServices`.  In this example, the authentication will be done using the same database as the main context:
 

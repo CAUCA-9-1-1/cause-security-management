@@ -15,28 +15,6 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
 {
     protected TService UserService = userService;
 
-    [HttpGet]
-    [ProducesResponseType<List<User>>(StatusCodes.Status200OK)]
-    [SwaggerResponse(StatusCodes.Status200OK, "The list of active users", typeof(List<User>))]
-    [SwaggerOperation(Summary = "Retrieves a list of all active users")]
-    public ActionResult<List<TUser>> GetUsers()
-    {
-        return UserService.GetActiveUsers();
-    }
-
-    [HttpGet, Route("{userId:guid}")]
-    [ProducesResponseType<User>(StatusCodes.Status200OK)]
-    [SwaggerResponse(StatusCodes.Status200OK, "The user details", typeof(User))]
-    [SwaggerResponse(StatusCodes.Status404NotFound, "User not found")]
-    [SwaggerOperation(Summary = "Retrieves a specific user by their ID")]
-    public virtual ActionResult<TUser> GetUser(Guid userId)
-    {
-        var user = UserService.GetUser(userId);
-        if (user == null)
-            return NotFound();
-        return user;
-    }
-
     [HttpPost, Authorize(Roles = SecurityRoles.UserAndUserCreation)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [SwaggerResponse(StatusCodes.Status204NoContent, "User saved successfully")]
