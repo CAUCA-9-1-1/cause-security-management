@@ -58,6 +58,12 @@ namespace Cause.SecurityManagement.Tests.Services
             userManagementService = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, emailSender);
         }
 
+        [TearDown]
+        public void TearDown()
+        {
+            SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
+        }
+
         [Test]
         public void UserWithGroupsToRemove_WhenUpdateUserGroup_ShouldOnlyRemoveGroupAssignableByCurrentUser()
         {
@@ -117,6 +123,47 @@ namespace Cause.SecurityManagement.Tests.Services
             result.Should().BeTrue();
             user.Password.Should().Be(new PasswordGenerator().EncodePassword(newPassword, securityConfiguration.PackageName));
             userRepository.Received(1).SaveChanges();
+        }
+
+        [Test]
+        public void ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldReturnFalseWhenCurrentPasswordIsEmpty()
+        {
+            SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
+            var encodedPassword = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName);
+            var user = new User { Password = encodedPassword };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+
+            result.Should().BeFalse();
+            user.Password.Should().Be(encodedPassword);
+            userRepository.DidNotReceive().SaveChanges();
+        }
+
+        [Test]
+        public void ValidateCurrentPasswordActivated_WhenChangingPasswordFromRecovery_ShouldSaveNewPasswordWithoutCurrentPassword()
+        {
+            SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
+            var user = new User { Password = "unknownPassword", PasswordMustBeResetAfterLogin = true };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePasswordFromRecovery(user.Id, "newPassword");
+
+            result.Should().BeTrue();
+            user.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", securityConfiguration.PackageName));
+            user.PasswordMustBeResetAfterLogin.Should().BeFalse();
+            userRepository.Received(1).SaveChanges();
+        }
+
+        [Test]
+        public void UnknownUser_WhenChangingPasswordFromRecovery_ShouldReturnFalse()
+        {
+            userRepository.Get(Arg.Any<Guid>()).Returns((User)null);
+
+            var result = userManagementService.ChangePasswordFromRecovery(Guid.NewGuid(), "newPassword");
+
+            result.Should().BeFalse();
+            userRepository.DidNotReceive().SaveChanges();
         }
 
         private void SetupRepository(List<UserGroup> userGroups)

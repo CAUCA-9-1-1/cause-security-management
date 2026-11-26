@@ -1,10 +1,11 @@
+using Cause.SecurityManagement.Core;
+using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
-using Cause.SecurityManagement.Core.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Swashbuckle.AspNetCore.Annotations;
-using Cause.SecurityManagement.Core;
 
 namespace Cause.SecurityManagement.Controllers;
 
@@ -15,112 +16,56 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
 {
     protected TService UserService = userService;
 
-    [HttpPost, Authorize(Roles = SecurityRoles.UserAndUserCreation)]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "User saved successfully")]
-    [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid user data")]
-    [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
-    [SwaggerOperation(
-        Summary = "Creates a new user or updates an existing one",
-        Description = "Requires one of the following roles: RegularUser, UserCreation")]
-    public virtual ActionResult SaveUser(TUser user)
-    {
-        var userSaved = UserService.UpdateUser(user);
-        if (userSaved)
-            return NoContent();
-        return BadRequest();
-    }
-
     [HttpDelete, Route("{userId:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     [SwaggerResponse(StatusCodes.Status204NoContent, "User deleted successfully")]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not deactivate this user")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "User not found")]
-    [SwaggerOperation(Summary = "Deactivates (deletes) a user by their ID")]
+    [SwaggerOperation(
+        Summary = "Deactivates (deletes) a user by their ID",
+        Description = "Requires an authenticated caller (host fallback policy) allowed by CanDeactivateUser to deactivate the requested user.")]
     public virtual ActionResult DeleteUser(Guid userId)
     {
+        if (!CanDeactivateUser(userId))
+            return StatusCode(StatusCodes.Status403Forbidden);
+
         if (UserService.DeactivateUser(userId))
-            return NoContent();
-        return NotFound();
-    }
-
-    [HttpGet, Route("{userId:guid}/groups")]
-    [ProducesResponseType<List<UserGroup>>(StatusCodes.Status200OK)]
-    [SwaggerResponse(StatusCodes.Status200OK, "The list of groups for the user", typeof(List<UserGroup>))]
-    [SwaggerOperation(Summary = "Retrieves the list of groups a user belongs to")]
-    public ActionResult<List<UserGroup>> GetGroups(Guid userId)
-    {
-        return UserService.GetGroups(userId);
-    }
-
-    [HttpPost, Route("group")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "User added to group successfully")]
-    [SwaggerOperation(Summary = "Adds a user to a group")]
-    public ActionResult AddGroup(UserGroup userGroup)
-    {
-        UserService.AddGroup(userGroup);
-        return NoContent();
-    }
-
-    [HttpDelete, Route("groups/{userGroupId:guid}")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "User removed from group successfully")]
-    [SwaggerResponse(StatusCodes.Status404NotFound, "User group association not found")]
-    [SwaggerOperation(Summary = "Removes a user from a group")]
-    public ActionResult RemoveGroup(Guid userGroupid)
-    {
-        if (UserService.RemoveGroup(userGroupid))
-            return NoContent();
-        return NotFound();
-    }
-
-    [HttpPost, Route("permission")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "Permission saved successfully")]
-    [SwaggerOperation(Summary = "Adds or updates a specific permission for a user")]
-    public ActionResult SavePermission(UserPermission permission)
-    {
-        UserService.UpdatePermission(permission);
-        return NoContent();
-    }
-
-    [HttpDelete, Route("permissions/{userPermissionId:guid}")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "Permission removed successfully")]
-    [SwaggerResponse(StatusCodes.Status404NotFound, "Permission not found")]
-    [SwaggerOperation(Summary = "Removes a specific permission from a user")]
-    public ActionResult RemovePermission(Guid userPermissionId)
-    {
-        if (UserService.RemovePermission(userPermissionId))
             return NoContent();
         return NotFound();
     }
 
     [HttpPost, Route("password"), Authorize(Roles = SecurityRoles.UserAndUserRecovery)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
     [SwaggerResponse(StatusCodes.Status204NoContent, "Password changed successfully")]
-    [SwaggerResponse(StatusCodes.Status400BadRequest, "Password confirmation mismatch")]
-    [SwaggerResponse(StatusCodes.Status404NotFound, "User not found")]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "Password confirmation mismatch, or current password missing")]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller is authenticated but holds neither the RegularUser nor the UserRecovery role")]
+    [SwaggerResponse(StatusCodes.Status404NotFound, "User not found, or current password incorrect")]
     [SwaggerOperation(
-        Summary = "Changes the password for a user",
-        Description = "Requires one of the following roles: RegularUser, UserRecovery")]
+        Summary = "Changes the password of the calling user",
+        Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. A RegularUser must provide the current password unless the host disabled that validation; a UserRecovery caller does not.")]
     public virtual ActionResult ChangePassword([FromBody]UserPassword userPassword)
     {
         if (userPassword.PasswordConfirmation != userPassword.Password)
             return BadRequest("Password confirmation is different from password.");
-        if (UserService.ChangePassword(userPassword.Id, userPassword.Password, false, userPassword.CurrentPassword))
-            return NoContent();
-        return NotFound();
-    }
 
-    [HttpGet, Route("{userId:guid}/permissions")]
-    [ProducesResponseType<List<UserMergedPermission>>(StatusCodes.Status200OK)]
-    [SwaggerResponse(StatusCodes.Status200OK, "The list of merged permissions for the user", typeof(List<UserMergedPermission>))]
-    [SwaggerOperation(Summary = "Retrieves the effective permissions for a user (merged from user and group permissions)")]
-    public ActionResult<List<UserMergedPermission>> GetPermissionsForUser(Guid userId)
-    {
-        return Ok(UserService.GetPermissionsForUser(userId));
+        var userId = HttpContext.RequestServices.GetRequiredService<ICurrentUserService>().GetUserId();
+        if (User.IsInRole(SecurityRoles.UserRecovery) && !User.IsInRole(SecurityRoles.User))
+            return PasswordChanged(UserService.ChangePasswordFromRecovery(userId, userPassword.Password));
+
+        if (SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange
+            && string.IsNullOrEmpty(userPassword.CurrentPassword))
+            return BadRequest("Current password is required.");
+
+        return PasswordChanged(UserService.ChangePassword(userId, userPassword.Password, false, userPassword.CurrentPassword));
     }
 
     [HttpPost, Route("UserNameAlreadyExist")]
@@ -139,5 +84,18 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
     public virtual ActionResult EmailIsAlreadyInUse([FromBody] TUser user)
     {
         return Ok(UserService.EmailIsAlreadyInUse(user.Email, user.Id));
+    }
+
+    /// <summary>Whether the current caller may deactivate <paramref name="userId"/>.</summary>
+    /// <remarks>
+    /// Abstract rather than defaulting to <c>true</c>, for the same reason as the row-scope hooks of
+    /// <see cref="Management.BaseUserEditionController{TUser, TUserForEdition}"/>: a permissive default
+    /// fails silently. A host with no scope rule returns <c>true</c> explicitly.
+    /// </remarks>
+    protected abstract bool CanDeactivateUser(Guid userId);
+
+    private ActionResult PasswordChanged(bool changed)
+    {
+        return changed ? NoContent() : NotFound();
     }
 }

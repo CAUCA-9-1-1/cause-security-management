@@ -13,6 +13,7 @@ namespace Cause.SecurityManagement.Core.Services
         bool UserNameAlreadyUsed(TUser user);
         bool EmailIsAlreadyInUse(string email, Guid idUserToIgnore);
         bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null);
+        bool ChangePasswordFromRecovery(Guid userId, string newPassword);
         bool DeactivateUser(Guid userId);
         List<UserGroup> GetGroups(Guid userId);
         bool AddGroup(UserGroup userGroup);

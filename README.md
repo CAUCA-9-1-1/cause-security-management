@@ -61,30 +61,46 @@ Your UserService should inherit from `UserManagementService<T>`
 ### Users management controller
 You may want to add users management feature to you application, so you will need to create a controller that inherits from the BaseUserManagementController.  This is one example :
 ```cs
-	[Route("api/[Controller]"), ApiController]
-	public class UserManagementController : BaseUserManagementController<UserManagementService<User>, User>
-	{
-		public UserManagementController(UserManagementService managementService, IOptions<SecurityConfiguration> configuration)
-			: base(managementService, configuration)
-		{			
-		}
-	}
+[Route("api/[Controller]"), ApiController]
+public class UserManagementController(IUserManagementService<User> managementService)
+    : BaseUserManagementController<IUserManagementService<User>, User>(managementService)
+{
+    protected override bool CanDeactivateUser(Guid userId)
+    {
+        return /* the caller may act on this user, for example through your own scope rule */;
+    }
+}
 ```
+
+`CanDeactivateUser` is abstract: `DeleteUser` answers 403 without calling the service when it returns `false`. A host with no scope rule returns `true` explicitly.
 
 You can add whatever features you need to this file to the basic one that comes with it.
 
-#### Read endpoints removed
-`BaseUserManagementController` no longer exposes the `GetUsers` action (`GET` on the controller route) nor the `GetUser` action (`GET {userId}`), because they serialized the user entity. By default these were `GET api/users` and `GET api/users/{userId}`; if your subclass declares its own `[Route]`, as the example above does, the routes are the equivalent ones under it. Use the DTO-based controllers instead:
+#### Breaking changes
+These actions were removed from `BaseUserManagementController` in favour of the DTO-based management controllers. By default the routes were under `api/users`; if your subclass declares its own `[Route]`, as the example above does, they are the equivalent ones under it.
 
-| Need | Replacement |
-|------|-------------|
-| List users | `BaseUserListController` (OData `UserList` feed) |
-| Read one user | `BaseUserEditionController` (`GET UserEdition/{userId}`); your `ReadForEditionAsync` must leave `Login.Password` empty |
-| Search users | `BaseUserSearchController` (`POST UserSearch`) |
-| Current user | `MeController` (`GET api/Me`) |
+| Removed action | Route | Replacement |
+|----------------|-------|-------------|
+| `GetUsers` | `GET` on the controller route | `BaseUserListController` (OData `UserList` feed) |
+| `GetUser` | `GET {userId}` | `BaseUserEditionController` (`GET UserEdition/{userId}`); your `ReadForEditionAsync` must leave `Login.Password` empty |
+| `SaveUser` | `POST` on the controller route | `BaseUserEditionController` (`POST UserEdition`), which also sets a password for another user |
+| `GetGroups` | `GET {userId}/groups` | `BaseUserEditionController` (`GET UserEdition/{userId}`, `GroupIds`) |
+| `AddGroup`, `RemoveGroup` | `POST group`, `DELETE groups/{userGroupId}` | `BaseUserEditionController` (`POST UserEdition`, `GroupIds`) |
+| `SavePermission`, `RemovePermission` | `POST permission`, `DELETE permissions/{userPermissionId}` | No direct replacement; grant permissions through groups (`Management.BaseGroupManagementController`, `POST GroupManagement`) |
+| `GetPermissionsForUser` | `GET {userId}/permissions` | `BaseUserPermissionDetailsController` (`GET UserPermissionDetails/user/{userId}`) |
+
+The replacement controllers are only as protected as the host makes them: gate `BaseUserEditionController` and `Management.BaseGroupManagementController` with a permission attribute (`[UserWithPermission(...)]` or `[AdministratorOrUserWithPermission(...)]`), not just the authenticated role. To search users or read the current user, use `BaseUserSearchController` (`POST UserSearch`) and `MeController` (`GET api/Me`).
+
+Other changes:
+- `DeleteUser` now requires your subclass to implement `CanDeactivateUser(Guid userId)`, see the example above.
+- `POST password` always changes the password of the user identified by the caller's token. The `id` sent in the body is ignored.
+- The current password is now validated by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A host that does not want this validation calls `DisableCurrentPasswordValidationOnPasswordChange()` in the `InjectSecurityServices` options callback: `services.InjectSecurityServices<User>(options => options.DisableCurrentPasswordValidationOnPasswordChange());`. Setting the static property before `InjectSecurityServices` has no effect, because the options constructor resets it to `true`.
+- `IUserManagementService<TUser>` has a new `ChangePasswordFromRecovery(Guid userId, string newPassword)` member, implemented by `UserManagementService<TUser>`. `ChangePassword` returns `false` rather than throwing when the validation is on and `currentPassword` is empty.
 
 Migration notes:
-- If your controller subclass declares a `GetUsers` or `GetUser` method, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action returning the user entity.
+- If your controller subclass declares one of the removed actions, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action. A host that still needs a create endpoint declares its own `[HttpPost]` action, with its own authorization check.
+- An override of `DeleteUser` that does not call `base` skips `CanDeactivateUser`. Move your existing scope check into `CanDeactivateUser` and remove the override, or call `base`. Never implement the hook as an unconditional `true` just to compile.
+- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`. Consider rate limiting `POST password` at the host, since it checks the current password.
 - `UserManagementService<TUser>.GetActiveUsers()` (through `UserRepository<TUser>.GetActiveUsers()`) no longer loads `Groups` and `Permissions`. The repository method is not virtual and the service's repository is a primary-constructor parameter a subclass cannot reach, so to get the navigations back, override `GetActiveUsers()` in your service and query through your own context:
   ```cs
   public class MyUserManagementService(/* base dependencies, */ MyDbContext context)
@@ -101,7 +117,7 @@ Migration notes:
   }
   ```
   This is for server-side use only: never return these entities from a controller action.
-- Never post a user read without its collections back to `SaveUser`. Permissions missing from the posted list are removed, and so are groups missing from it when the current user is allowed to manage that group. Omitting the property has the same effect as posting an empty list.
+- `UserManagementService<TUser>.UpdateUser` removes permissions missing from the posted list, and groups missing from it when the current user is allowed to manage that group. Never call it with a user read without its collections.
 
 ### Startup.cs
 You first need to inject security services  in `ConfigureServices`.  In this example, the authentication will be done using the same database as the main context:

@@ -42,7 +42,6 @@ public abstract class IntegrationTestBase
     {
         // Reset static state before each test
         SecurityManagementOptions.MultiFactorAuthenticationIsActivated = false;
-        SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
 
         Context = DatabaseFixture.CreateContext();
         CurrentUserService = new TestCurrentUserService();

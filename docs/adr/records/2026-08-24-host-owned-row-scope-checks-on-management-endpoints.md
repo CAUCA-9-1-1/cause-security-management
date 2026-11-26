@@ -5,6 +5,10 @@
 * Deciders: Cause.SecurityManagement maintainers
 * Technical Story: Issue #117
 
+## Summary
+
+User-addressed management endpoints carry abstract, host-implemented row-scope checks (`CanViewPermissionsForUserAsync`, `CanEditUserAsync`, `CanGrantGroupsAsync`, `CanDeactivateUser`) instead of permissive defaults, so a forgotten scope rule is a compile error, not a data leak. Screen-level access stays with the permission attributes on the host subclass.
+
 ## Context and Problem Statement
 
 The library exposes management endpoints that consuming applications activate by
@@ -123,7 +127,11 @@ give two places to express one rule.
 - [x] Task 6: Build with no new warnings, run the full unit suite, bump the four
       packable projects in lockstep for the `release.ps1` version gate.
 
-## Amendment: BaseUserEditionController (2026-08-26)
+## Amendments
+
+The Summary states the current decision. The body above is the original record.
+
+### Amendment: #117 - BaseUserEditionController (2026-08-26)
 
 This record named two controllers at the time it was accepted. Issue #117 added a
 third, `BaseUserEditionController<TUser, TUserForEdition>`, and the final review of
@@ -173,7 +181,7 @@ that fits neither.
   instead of one, including a host with no group-grant rule, which returns `true`
   explicitly — the same accepted cost as the original `CanEditUserAsync`.
 
-### Related notes recorded here so they are not re-raised
+#### Related notes recorded here so they are not re-raised
 
 * `UserForEdition.cs` deliberately holds three record types
   (`UserLoginForEdition`, `UserPersonalInformationForEdition`, `UserForEdition`)
@@ -188,3 +196,7 @@ that fits neither.
   available at the base-controller level; a host that cares about full schema fidelity
   in its own OpenAPI document must re-declare the attribute on its override with its
   concrete `TUserForEdition`.
+
+### Amendment: CanDeactivateUser on the legacy user management controller (2026-11-26)
+
+`BaseUserManagementController` now declares `protected abstract bool CanDeactivateUser(Guid userId)`; `DeleteUser` returns `403` without deactivating when it is false. Same reason as the other hooks: a permissive default fails silently. The hook is synchronous because hosts already override the virtual `DeleteUser`. In the same change the controller dropped its group, permission and user-save actions, replaced by the DTO-based management controllers, and its password action now targets the caller's own account.

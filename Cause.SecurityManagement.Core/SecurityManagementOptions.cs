@@ -19,13 +19,13 @@ public class SecurityManagementOptions
     internal Type EmailForUserModificationSender { get; set; }
     internal Type DeviceManager { get; set; }
     internal static bool MultiFactorAuthenticationIsActivated { get; set; }
-    public static bool ValidateCurrentPasswordOnPasswordChange { get; set; }
+    public static bool ValidateCurrentPasswordOnPasswordChange { get; set; } = true;
     public static string AuthenticationScheme { get; private set; } = JwtBearerDefaults.AuthenticationScheme;
 
     public SecurityManagementOptions()
     {
         MultiFactorAuthenticationIsActivated = false;
-        ValidateCurrentPasswordOnPasswordChange = false;
+        ValidateCurrentPasswordOnPasswordChange = true;
     }
 
     public void SetCustomUserManagementService<TUser, TService, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TImplementation>()
@@ -87,6 +87,11 @@ public class SecurityManagementOptions
     public void UseCurrentPasswordValidationOnPasswordChange()
     {
         ValidateCurrentPasswordOnPasswordChange = true;
+    }
+
+    public void DisableCurrentPasswordValidationOnPasswordChange()
+    {
+        ValidateCurrentPasswordOnPasswordChange = false;
     }
 
     public void UseCustomAuthenticationScheme(string scheme)

@@ -142,24 +142,42 @@ namespace Cause.SecurityManagement.Core.Services
         public virtual bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null)
         {
             var user = userRepository.Get(userId);
-            if (user != null)
+            if (user == null)
+                return false;
+
+            if (SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange)
             {
-	            if (SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange)
-	            {
-		            currentPassword = new PasswordGenerator().EncodePassword(currentPassword, SecurityConfiguration.PackageName);
-		            if (user.Password != currentPassword) return false;
-	            }
-	            
-                user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
-				user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
-                userRepository.SaveChanges();
-                if (user.IsActive)
-                {
-                    emailSender?.SendEmailForModifiedPassword(user.Email);
-                }
-                return true;
+                if (string.IsNullOrEmpty(currentPassword))
+                    return false;
+
+                var encodedCurrentPassword = new PasswordGenerator().EncodePassword(currentPassword, SecurityConfiguration.PackageName);
+                if (user.Password != encodedCurrentPassword)
+                    return false;
             }
-            return false;
+
+            SaveNewPassword(user, newPassword, userMustResetPasswordAtNextLogin);
+            return true;
+        }
+
+        public virtual bool ChangePasswordFromRecovery(Guid userId, string newPassword)
+        {
+            var user = userRepository.Get(userId);
+            if (user == null)
+                return false;
+
+            SaveNewPassword(user, newPassword, false);
+            return true;
+        }
+
+        private void SaveNewPassword(TUser user, string newPassword, bool userMustResetPasswordAtNextLogin)
+        {
+            user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
+            user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
+            userRepository.SaveChanges();
+            if (user.IsActive)
+            {
+                emailSender?.SendEmailForModifiedPassword(user.Email);
+            }
         }
 
         public virtual bool DeactivateUser(Guid userId)
