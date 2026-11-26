@@ -36,6 +36,7 @@ Three more settings can also be added in the APIConfig section when needed and h
 
 You can also specify a permission to allow a user to login:
 - "RequiredPermissionForLogin": "permissionName".
+- "RequiredPermissionForAllGroupsAccess": "permissionName". Holders of this permission count as having access to every group (`IUserGroupPermissionService`, used by `UserManagementService.UpdateUserGroup`); without it, only groups flagged `AssignableByAllUsers` are accessible. An empty value grants all-groups access to nobody, so configure it in every environment that relies on it. `GroupManagement` does not read this setting; it relies on the hooks of `BaseGroupManagementController`.
 
 
 ### Models
@@ -118,6 +119,71 @@ Migration notes:
   ```
   This is for server-side use only: never return these entities from a controller action.
 - `UserManagementService<TUser>.UpdateUser` removes permissions missing from the posted list, and groups missing from it when the current user is allowed to manage that group. Never call it with a user read without its collections.
+
+#### Breaking changes: group management
+`Management.BaseGroupManagementController` (`GroupManagement`) now lets the host decide who may manage a group, change its permissions and change its membership.
+
+- Three abstract hooks must be implemented before a subclass compiles:
+
+  | Hook | Called by | Receives |
+  |------|-----------|----------|
+  | `CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken)` | `GET {groupId}`, `DELETE {groupId}` and `POST`, always, before the group's content is read or written | The group identifier, and `isNewGroup`, `true` only when a `POST` creates the group (the identifier is then the one the client generated); `GET` and `DELETE` pass `false` |
+  | `CanGrantPermissionsAsync(GroupChanges, CancellationToken)` | `POST`, only when `GroupChanges.ChangesPermissions` is `true` | The difference with the stored group, not the full payload |
+  | `CanChangeMembershipAsync(GroupChanges, CancellationToken)` | `POST`, only when `GroupChanges.ChangesMembership` is `true` | The difference with the stored group |
+
+  `GroupChanges` carries `GroupId`, `IsNewGroup`, `GrantedModulePermissionIds` (permissions added as allowed or flipped to allowed), `DeniedModulePermissionIds` (added as denied or flipped to denied), `RemovedAllowedModulePermissionIds` (allow rows removed, which restricts the group) and `RemovedDeniedModulePermissionIds` (deny rows removed, which lifts a denial and loosens the group, because a denial always wins). A row re-pointed to another module permission lists its old module permission in the removed list matching its old `IsAllowed`, and its new one under granted or denied, `AssignableByAllUsersChanged` with the new value in `AssignableByAllUsers`, `AddedUserIds` and `RemovedUserIds` (distinct). `ChangesPermissions` is `true` when any permission list is not empty or `AssignableByAllUsersChanged` is `true`; `ChangesMembership` is `true` when users are added or removed. These two predicates decide which hooks run, in the MVC controller and in the Wolverine endpoint alike.
+
+  `POST` runs in this order and the first refusal stops the request with nothing written: payload validation (400); the existence check of the group; `CanManageGroupAsync`; a check that every added user exists and is active (400, error on `Users`); the comparison with the stored group; `CanGrantPermissionsAsync`; `CanChangeMembershipAsync`; the save. A rename alone calls only `CanManageGroupAsync`. The manage hook runs before the group's content is read.
+
+  `CanManageGroupAsync` is the single decision for creating, reading, editing and deleting a group. `DELETE` calls no other hook, and deleting a group removes all of its permission rows (denials included) and its memberships, so a host that wants deletion held to a stricter rule applies it inside `CanManageGroupAsync`.
+
+  Members whose user is inactive are never removed by a save and never appear in `RemovedUserIds`: the group payload read through `GET` lists active members only, so a rename of a group with inactive members changes nothing, and a reactivated user keeps their groups.
+
+  ```csharp
+  [UserWithPermission(Permissions.CanManageGroups)]
+  public class GroupManagementController(
+      IGroupManagementApiService service,
+      IValidator<GroupDto> validator,
+      IGroupScopeReader scope)
+      : BaseGroupManagementController(service, validator)
+  {
+      protected override Task<bool> CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken cancellationToken)
+          => scope.CanManageGroupAsync(groupId, isNewGroup, cancellationToken);
+
+      protected override Task<bool> CanGrantPermissionsAsync(GroupChanges changes, CancellationToken cancellationToken)
+      {
+          var turnsOnAssignableByAllUsers = changes.AssignableByAllUsersChanged && changes.AssignableByAllUsers;
+          var loosensGroup = changes.GrantedModulePermissionIds.Count > 0
+              || changes.RemovedDeniedModulePermissionIds.Count > 0
+              || turnsOnAssignableByAllUsers;
+
+          // Illustrative rule: removing an allow row and adding a denial are free; granting a
+          // permission, lifting a denial (a denial always wins) or turning AssignableByAllUsers on
+          // needs a caller who holds what is being handed out.
+          return loosensGroup
+              ? scope.CanGrantAsync(
+                  changes.GrantedModulePermissionIds,
+                  changes.RemovedDeniedModulePermissionIds,
+                  turnsOnAssignableByAllUsers,
+                  cancellationToken)
+              : Task.FromResult(true);
+      }
+
+      protected override Task<bool> CanChangeMembershipAsync(GroupChanges changes, CancellationToken cancellationToken)
+          => scope.CanChangeMembersAsync(changes.AddedUserIds, changes.RemovedUserIds, cancellationToken);
+  }
+  ```
+
+  `IGroupScopeReader` is your own service. A hook that only reads `GrantedModulePermissionIds` would approve a toggle of `AssignableByAllUsers`, and the lifting of a denial through `RemovedDeniedModulePermissionIds`, without looking at them, so decide about both explicitly. Removing a member from a group that carries denials also lifts those denials for that member, so `CanChangeMembershipAsync` should treat removals with that in mind. `IGroupManagementApiService` gains `GetChangesAsync(GroupDto, CancellationToken)`, `GroupExistsAsync(Guid, CancellationToken)` and `GetUnassignableMemberIdsAsync(GroupDto, CancellationToken)`, which the controller uses.
+- Never implement a hook, or the Wolverine authorizer, as an unconditional `true` just to compile: it removes the check it stands for. A host with genuinely no rule for one of them says so with an explicit `true` and accepts that decision. A subclass that overrides a group action without calling `base` bypasses the hooks.
+- The difference is computed before the write. A concurrent edit of the same group by another administrator between the comparison and the write is not detected, so the hooks decide on the state that was read.
+- Wolverine hosts: `GetGroupEndpoint`, `DeleteGroupEndpoint` and `SaveGroupEndpoint` apply the same rules through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), which has the same three methods with the same arguments. The library registers no implementation, so register your own:
+  ```csharp
+  builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
+  ```
+- `RequiredPermissionForAllGroupsAccess` is now required for all-groups access; an empty value grants it to nobody. In the library it controls `UserManagementService.UpdateUserGroup`, which silently skips removing a user from a group the caller cannot access (all-groups permission or `AssignableByAllUsers`), and `IUserGroupPermissionService`, which host code may call. `GroupManagement` relies on the hooks above, not on this setting. Configure it in every environment that used the empty value (see `appsettings.json` above).
+- The legacy `Controllers.BaseGroupManagementController` (`api/groups`) and `Controllers.BasePermissionManagementController` (`api/permissions`) were removed, together with `IGroupManagementService`, `BaseGroupManagementService`, `IPermissionManagementService` and `BasePermissionManagementService<TUser>` and their registrations. Replace them with `Management.BaseGroupManagementController` (`GroupManagement`, `IGroupManagementApiService`) and `Management.BasePermissionManagementController` (`PermissionManagement`, `IPermissionCatalogService`); the routes and payloads differ, so update your clients.
+- Gate `GroupManagement`, `PermissionManagement`, `UserSearch` and `GroupList` with a permission attribute (`[UserWithPermission(...)]` or `[AdministratorOrUserWithPermission(...)]`) on your subclasses. The hooks answer row-level questions; they do not replace the screen-level gate. `PermissionManagement` and `UserSearch` have no hooks, so the attribute is their only protection.
 
 ### Startup.cs
 You first need to inject security services  in `ConfigureServices`.  In this example, the authentication will be done using the same database as the main context:
@@ -261,27 +327,26 @@ The services are registered automatically by `InjectSecurityServices<TUser>()`:
 
 ## REST controllers
 
-Each controller has a single responsibility, so there is one abstract base per concern. Most need
-only an empty subclass — the routes and Swagger metadata are inherited from the base:
+Each controller has a single responsibility, so there is one abstract base per concern. The user
+search and permission catalog controllers need only an empty subclass — the routes and Swagger
+metadata are inherited from the base. Gate each of them with a permission attribute, because the
+default convention only requires an authenticated caller:
 
 ```csharp
 using Cause.SecurityManagement.Controllers.Management;
 
-public class GroupManagementController(
-    IGroupManagementApiService service,
-    IValidator<GroupDto> validator)
-    : BaseGroupManagementController(service, validator);
-
+[UserWithPermission(Permissions.CanManageGroups)]
 public class UserSearchController(IUserSearchService service)
     : BaseUserSearchController(service);
 
+[UserWithPermission(Permissions.CanManageGroups)]
 public class PermissionManagementController(IPermissionCatalogService service)
     : BasePermissionManagementController(service);
 ```
 
-`BaseUserEditionController<TUser, TUserForEdition>` is the exception: it carries three abstract
-members a host must implement before the subclass compiles, because they answer questions only the
-host's data model can answer — see below.
+`BaseGroupManagementController` and `BaseUserEditionController<TUser, TUserForEdition>` are the
+exceptions: they carry abstract members a host must implement before the subclass compiles, because
+they answer questions only the host's data model can answer — see below.
 
 They are activated like the other library controllers, via `InjectSecurityControllers()`. Every one
 of them requires an authenticated caller (no `[AllowAnonymous]`), because that is the project's
@@ -293,15 +358,67 @@ permission attribute and the row-scope checks each expects a host to add.
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| `DELETE` | `GroupManagement/{groupId}` | Delete a group and its dependents (`204` / `404`) |
-| `POST`   | `GroupManagement` | **Upsert** a group (client generates the ids), its permission overrides and its membership (`200` / `400`) |
-| `GET`    | `GroupManagement/{groupId}` | Full group payload (`200` / `404`) |
+| `DELETE` | `GroupManagement/{groupId}` | Delete a group and its dependents (`204` / `403` / `404`) |
+| `POST`   | `GroupManagement` | **Upsert** a group (client generates the ids), its permission overrides and its membership (`200` / `400` / `403`) |
+| `GET`    | `GroupManagement/{groupId}` | Full group payload (`200` / `403` / `404`) |
 | `POST`   | `UserSearch` | Server-side paged search over active users (group member selection) |
 | `GET`    | `PermissionManagement` | The assignable module-permission catalog |
 
 > `POST GroupManagement` is an upsert: the client generates the `Guid` for new groups and new
 > group-permissions, then posts the whole object. The group is inserted when its id is unknown and
-> updated otherwise; permission overrides and membership are reconciled against the payload.
+> updated otherwise; permission overrides and membership are reconciled against the payload. The
+> payload is validated first, then compared with the stored group so the hooks see only what changes.
+
+## Group management controller
+
+`BaseGroupManagementController` has three abstract hooks: `CanManageGroupAsync`,
+`CanGrantPermissionsAsync` and `CanChangeMembershipAsync`. The first runs on every action before
+the group's content is read or written; it is the single decision for creating, reading, editing and
+deleting a group. The other two run on `POST` only when the save changes permissions (or the
+`AssignableByAllUsers` flag) or membership, and receive a `GroupChanges` describing just the
+difference with the stored group. The table of hooks, the order of the checks and the example below
+are explained under [Breaking changes: group management](#breaking-changes-group-management).
+
+```csharp
+using Cause.SecurityManagement.Controllers.Management;
+
+[UserWithPermission(Permissions.CanManageGroups)]
+public class GroupManagementController(
+    IGroupManagementApiService service,
+    IValidator<GroupDto> validator,
+    IGroupScopeReader scope)
+    : BaseGroupManagementController(service, validator)
+{
+    protected override Task<bool> CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken cancellationToken)
+        => scope.CanManageGroupAsync(groupId, isNewGroup, cancellationToken);
+
+    protected override Task<bool> CanGrantPermissionsAsync(GroupChanges changes, CancellationToken cancellationToken)
+    {
+        var turnsOnAssignableByAllUsers = changes.AssignableByAllUsersChanged && changes.AssignableByAllUsers;
+        var loosensGroup = changes.GrantedModulePermissionIds.Count > 0
+            || changes.RemovedDeniedModulePermissionIds.Count > 0
+            || turnsOnAssignableByAllUsers;
+
+        // Illustrative rule: removing an allow row and adding a denial are free; granting a
+        // permission, lifting a denial (a denial always wins) or turning AssignableByAllUsers on
+        // needs a caller who holds what is being handed out.
+        return loosensGroup
+            ? scope.CanGrantAsync(
+                changes.GrantedModulePermissionIds,
+                changes.RemovedDeniedModulePermissionIds,
+                turnsOnAssignableByAllUsers,
+                cancellationToken)
+            : Task.FromResult(true);
+    }
+
+    protected override Task<bool> CanChangeMembershipAsync(GroupChanges changes, CancellationToken cancellationToken)
+        => scope.CanChangeMembersAsync(changes.AddedUserIds, changes.RemovedUserIds, cancellationToken);
+}
+```
+
+`name-availability` only reports whether a name is free and runs no hook. The difference is computed
+before the write, so a concurrent edit of the same group by another administrator between the two is
+not detected.
 
 ## User edition controller
 
@@ -402,7 +519,8 @@ public class GroupListController(MyDbContext context) : BaseGroupListController
 ```
 
 > The legacy `BaseGroupManagementController` (`api/groups`) and `BasePermissionManagementController`
-> (`api/permissions`) are marked `[Obsolete]` and point at the replacements above.
+> (`api/permissions`) were removed; see
+> [Breaking changes: group management](#breaking-changes-group-management).
 
 ---
 
@@ -547,6 +665,24 @@ builder.Host.UseWolverine(opts =>
 });
 ```
 
+### 2b. Register the group management authorizer
+
+The group endpoints (`GET`/`POST`/`DELETE /GroupManagement`) ask the host who may manage a group
+through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), the
+counterpart of the abstract hooks of the MVC `BaseGroupManagementController`. The library registers
+no implementation. Register your own, scoped like the services it reads from:
+
+```csharp
+builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
+```
+
+The endpoints take the authorizer as a parameter, so a missing registration fails before the
+endpoint body runs: at code generation (at startup in Static mode, on first use in Dynamic mode), or as
+a per-request error under a service-location policy that allows it. It is never a skipped check. The
+three methods, and when each one is called, are described under
+[Breaking changes: group management](#breaking-changes-group-management). Never implement them as an
+unconditional `true`.
+
 ### 3. Map Wolverine HTTP endpoints
 
 In your `WebApplication` pipeline, map the Wolverine HTTP endpoints as you would normally:
@@ -615,9 +751,9 @@ All routes mirror the ones provided by `Cause.SecurityManagement` so existing cl
 | `POST` | `/api/Authentication/RefreshForExternalSystem` | Anonymous | Legacy alias |
 | `GET`  | `/api/KeycloakConfiguration` | Anonymous | Returns Keycloak config for web clients |
 | `GET`  | `/api/Me` | `RegularUser / Administrator / Console` | Returns current user claims |
-| `DELETE` | `/GroupManagement/{groupId}` | Authenticated | Delete a group and its dependents |
-| `POST` | `/GroupManagement` | Authenticated | Upsert a group, its permissions and membership |
-| `GET`  | `/GroupManagement/{groupId}` | Authenticated | Full group payload |
+| `DELETE` | `/GroupManagement/{groupId}` | Authenticated + `IGroupManagementAuthorizer` | Delete a group and its dependents (`403` when refused) |
+| `POST` | `/GroupManagement` | Authenticated + `IGroupManagementAuthorizer` | Upsert a group, its permissions and membership (`403` when refused) |
+| `GET`  | `/GroupManagement/{groupId}` | Authenticated + `IGroupManagementAuthorizer` | Full group payload (`403` when refused) |
 | `POST` | `/UserSearch` | Authenticated | Paged active-user search (group member selection) |
 | `GET`  | `/PermissionManagement` | Authenticated | Assignable module-permission catalog |
 

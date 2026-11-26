@@ -34,14 +34,28 @@ namespace Cause.SecurityManagement.Tests.Services
             userGroupPermissionService = new UserGroupPermissionService(currentUserService, groupRepository, userPermissionService, configuration);
         }
 
-        [Test]
-        public void ConfigRequiredPermissionForAllGroupsAccessIsMissing_WhenCurrentUserHasRequiredPermissionForAllGroupsAccess_ShouldSucceed()
+        [TestCase("")]
+        [TestCase("   ")]
+        [TestCase(null)]
+        public void ConfigRequiredPermissionForAllGroupsAccessIsMissing_WhenCurrentUserHasRequiredPermissionForAllGroupsAccess_ShouldFail(string configuredPermission)
         {
-            securityConfiguration.RequiredPermissionForAllGroupsAccess = "";
+            securityConfiguration.RequiredPermissionForAllGroupsAccess = configuredPermission;
+            userPermissionService.HasPermission(Arg.Any<Guid>(), Arg.Any<string>()).Returns(true);
 
             var result = userGroupPermissionService.CurrentUserHasRequiredPermissionForAllGroupsAccess();
-            
-            result.Should().BeTrue();
+
+            result.Should().BeFalse();
+        }
+
+        [Test]
+        public void ConfigRequiredPermissionForAllGroupsAccessIsMissingAndAGroupNotAssignableByAllUsers_WhenCurrentUserHasRequiredPermissionForGroupsAccess_ShouldFail()
+        {
+            securityConfiguration.RequiredPermissionForAllGroupsAccess = "";
+            var group = new Group { AssignableByAllUsers = false };
+
+            var result = userGroupPermissionService.CurrentUserHasRequiredPermissionForGroupsAccess(group);
+
+            result.Should().BeFalse();
         }
 
         [Test]

@@ -37,14 +37,6 @@ public class ServiceRegistrationTests : IntegrationTestBase
         => Resolve<IUserManagementService<TestUser>>().Should().NotBeNull();
 
     [Test]
-    public void InjectSecurityServices_ResolvesGroupManagementService()
-        => Resolve<IGroupManagementService>().Should().NotBeNull();
-
-    [Test]
-    public void InjectSecurityServices_ResolvesPermissionManagementService()
-        => Resolve<IPermissionManagementService>().Should().NotBeNull();
-
-    [Test]
     public void InjectSecurityServices_ResolvesGroupManagementApiService()
         => Resolve<IGroupManagementApiService>().Should().NotBeNull();
 

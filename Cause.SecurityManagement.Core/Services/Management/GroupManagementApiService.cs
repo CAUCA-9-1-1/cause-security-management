@@ -33,6 +33,56 @@ namespace Cause.SecurityManagement.Core.Services.Management
             };
         }
 
+        public async Task<GroupChanges> GetChangesAsync(GroupDto group, CancellationToken cancellationToken = default)
+        {
+            var existingGroup = await context.Groups.AsNoTracking()
+                .FirstOrDefaultAsync(candidate => candidate.Id == group.Id, cancellationToken);
+            var existingPermissions = await context.GroupPermissions.AsNoTracking()
+                .Where(permission => permission.IdGroup == group.Id)
+                .ToListAsync(cancellationToken);
+            var memberships = await LoadMembershipsAsync(group.Id, false, cancellationToken);
+
+            var desiredPermissions = DesiredPermissions(group);
+            var desiredUserIds = DesiredUserIds(group);
+            var permissionChanges = FindPermissionChanges(existingPermissions, desiredPermissions);
+
+            return new GroupChanges
+            {
+                GroupId = group.Id,
+                IsNewGroup = existingGroup == null,
+                AssignableByAllUsersChanged = (existingGroup?.AssignableByAllUsers ?? false) != group.AssignableByAllUsers,
+                AssignableByAllUsers = group.AssignableByAllUsers,
+                GrantedModulePermissionIds = permissionChanges.Granted,
+                DeniedModulePermissionIds = permissionChanges.Denied,
+                RemovedAllowedModulePermissionIds = permissionChanges.RemovedAllowed,
+                RemovedDeniedModulePermissionIds = permissionChanges.RemovedDenied,
+                AddedUserIds = FindAddedUserIds(memberships.All, desiredUserIds),
+                RemovedUserIds = FindRemovedMemberships(memberships, desiredUserIds)
+                    .Select(membership => membership.IdUser)
+                    .ToList(),
+            };
+        }
+
+        public Task<bool> GroupExistsAsync(Guid groupId, CancellationToken cancellationToken = default)
+        {
+            return context.Groups.AsNoTracking().AnyAsync(candidate => candidate.Id == groupId, cancellationToken);
+        }
+
+        public async Task<IReadOnlyCollection<Guid>> GetUnassignableMemberIdsAsync(GroupDto group, CancellationToken cancellationToken = default)
+        {
+            var memberships = await LoadMembershipsAsync(group.Id, false, cancellationToken);
+            var addedUserIds = FindAddedUserIds(memberships.All, DesiredUserIds(group));
+            if (addedUserIds.Count == 0)
+                return Array.Empty<Guid>();
+
+            var activeAddedUserIds = await context.Users.AsNoTracking()
+                .Where(user => addedUserIds.Contains(user.Id) && user.IsActive)
+                .Select(user => user.Id)
+                .ToListAsync(cancellationToken);
+
+            return addedUserIds.Except(activeAddedUserIds).ToList();
+        }
+
         public async Task<GroupDto> SaveGroupAsync(GroupDto group, CancellationToken cancellationToken = default)
         {
             await SaveGroupDetailsAsync(group, cancellationToken);
@@ -130,56 +180,136 @@ namespace Cause.SecurityManagement.Core.Services.Management
             }
         }
 
+        private static List<GroupPermissionDto> DesiredPermissions(GroupDto group)
+        {
+            return group.Permissions ?? new List<GroupPermissionDto>();
+        }
+
+        private static List<Guid> DesiredUserIds(GroupDto group)
+        {
+            return (group.Users ?? new List<GroupUserDto>())
+                .Select(user => user.Id)
+                .Distinct()
+                .ToList();
+        }
+
+        private static IEnumerable<GroupPermission> FindRemovedPermissions(
+            IReadOnlyCollection<GroupPermission> existingPermissions,
+            IReadOnlyCollection<GroupPermissionDto> desiredPermissions)
+        {
+            return existingPermissions.Where(existing => desiredPermissions.All(desired => desired.Id != existing.Id));
+        }
+
+        private static IEnumerable<GroupPermissionDto> FindAddedPermissions(
+            IReadOnlyCollection<GroupPermission> existingPermissions,
+            IReadOnlyCollection<GroupPermissionDto> desiredPermissions)
+        {
+            return desiredPermissions.Where(desired => existingPermissions.All(existing => existing.Id != desired.Id));
+        }
+
+        private static IEnumerable<(GroupPermission Existing, GroupPermissionDto Desired)> FindModifiedPermissions(
+            IReadOnlyCollection<GroupPermission> existingPermissions,
+            IReadOnlyCollection<GroupPermissionDto> desiredPermissions)
+        {
+            return from desired in desiredPermissions
+                   join existing in existingPermissions on desired.Id equals existing.Id
+                   where existing.IdModulePermission != desired.IdModulePermission || existing.IsAllowed != desired.IsAllowed
+                   select (existing, desired);
+        }
+
+        private static PermissionChanges FindPermissionChanges(
+            IReadOnlyCollection<GroupPermission> existingPermissions,
+            IReadOnlyCollection<GroupPermissionDto> desiredPermissions)
+        {
+            var modified = FindModifiedPermissions(existingPermissions, desiredPermissions).ToList();
+            var written = FindAddedPermissions(existingPermissions, desiredPermissions)
+                .Concat(modified.Select(pair => pair.Desired))
+                .ToList();
+
+            var removedRows = FindRemovedPermissions(existingPermissions, desiredPermissions)
+                .Concat(modified
+                    .Where(pair => pair.Existing.IdModulePermission != pair.Desired.IdModulePermission)
+                    .Select(pair => pair.Existing))
+                .ToList();
+
+            return new PermissionChanges(
+                written.Where(permission => permission.IsAllowed).Select(permission => permission.IdModulePermission).Distinct().ToList(),
+                written.Where(permission => !permission.IsAllowed).Select(permission => permission.IdModulePermission).Distinct().ToList(),
+                removedRows.Where(permission => permission.IsAllowed).Select(permission => permission.IdModulePermission).Distinct().ToList(),
+                removedRows.Where(permission => !permission.IsAllowed).Select(permission => permission.IdModulePermission).Distinct().ToList());
+        }
+
+        private async Task<GroupMemberships> LoadMembershipsAsync(Guid groupId, bool track, CancellationToken cancellationToken)
+        {
+            var query = context.UserGroups.Where(membership => membership.IdGroup == groupId);
+            if (!track)
+                query = query.AsNoTracking();
+
+            var memberships = await query.ToListAsync(cancellationToken);
+            var memberIds = memberships.Select(membership => membership.IdUser).ToList();
+            var activeMemberIds = await context.Users.AsNoTracking()
+                .Where(user => memberIds.Contains(user.Id) && user.IsActive)
+                .Select(user => user.Id)
+                .ToListAsync(cancellationToken);
+
+            return new GroupMemberships(memberships, activeMemberIds.ToHashSet());
+        }
+
+        private static IEnumerable<UserGroup> FindRemovedMemberships(
+            GroupMemberships memberships,
+            IReadOnlyCollection<Guid> desiredUserIds)
+        {
+            return memberships.All.Where(existing =>
+                memberships.ActiveUserIds.Contains(existing.IdUser) && !desiredUserIds.Contains(existing.IdUser));
+        }
+
+        private static List<Guid> FindAddedUserIds(
+            IReadOnlyCollection<UserGroup> existingMemberships,
+            IReadOnlyCollection<Guid> desiredUserIds)
+        {
+            var existingUserIds = existingMemberships.Select(membership => membership.IdUser).ToHashSet();
+            return desiredUserIds.Where(userId => !existingUserIds.Contains(userId)).ToList();
+        }
+
         private async Task ReconcilePermissionsAsync(GroupDto group, CancellationToken cancellationToken)
         {
-            var desiredPermissions = group.Permissions ?? new List<GroupPermissionDto>();
+            var desiredPermissions = DesiredPermissions(group);
             var existingPermissions = await context.GroupPermissions
                 .Where(permission => permission.IdGroup == group.Id)
                 .ToListAsync(cancellationToken);
 
-            existingPermissions
-                .Where(existing => desiredPermissions.TrueForAll(desired => desired.Id != existing.Id))
+            FindRemovedPermissions(existingPermissions, desiredPermissions)
                 .ToList()
                 .ForEach(permission => context.GroupPermissions.Remove(permission));
 
-            foreach (var desired in desiredPermissions)
+            foreach (var desired in FindAddedPermissions(existingPermissions, desiredPermissions))
             {
-                var existing = existingPermissions.Find(permission => permission.Id == desired.Id);
-                if (existing == null)
+                context.GroupPermissions.Add(new GroupPermission
                 {
-                    context.GroupPermissions.Add(new GroupPermission
-                    {
-                        Id = desired.Id,
-                        IdGroup = group.Id,
-                        IdModulePermission = desired.IdModulePermission,
-                        IsAllowed = desired.IsAllowed,
-                    });
-                }
-                else
-                {
-                    existing.IdModulePermission = desired.IdModulePermission;
-                    existing.IsAllowed = desired.IsAllowed;
-                }
+                    Id = desired.Id,
+                    IdGroup = group.Id,
+                    IdModulePermission = desired.IdModulePermission,
+                    IsAllowed = desired.IsAllowed,
+                });
+            }
+
+            foreach (var (existing, desired) in FindModifiedPermissions(existingPermissions, desiredPermissions))
+            {
+                existing.IdModulePermission = desired.IdModulePermission;
+                existing.IsAllowed = desired.IsAllowed;
             }
         }
 
         private async Task ReconcileMembershipAsync(GroupDto group, CancellationToken cancellationToken)
         {
-            var desiredUserIds = (group.Users ?? new List<GroupUserDto>())
-                .Select(user => user.Id)
-                .Distinct()
-                .ToList();
-            var existingMemberships = await context.UserGroups
-                .Where(membership => membership.IdGroup == group.Id)
-                .ToListAsync(cancellationToken);
+            var desiredUserIds = DesiredUserIds(group);
+            var memberships = await LoadMembershipsAsync(group.Id, true, cancellationToken);
 
-            existingMemberships
-                .Where(existing => !desiredUserIds.Contains(existing.IdUser))
+            FindRemovedMemberships(memberships, desiredUserIds)
                 .ToList()
                 .ForEach(membership => context.UserGroups.Remove(membership));
 
-            var existingUserIds = existingMemberships.Select(membership => membership.IdUser).ToHashSet();
-            foreach (var userId in desiredUserIds.Where(userId => !existingUserIds.Contains(userId)))
+            foreach (var userId in FindAddedUserIds(memberships.All, desiredUserIds))
             {
                 context.UserGroups.Add(new UserGroup
                 {
@@ -189,5 +319,13 @@ namespace Cause.SecurityManagement.Core.Services.Management
                 });
             }
         }
+
+        private sealed record PermissionChanges(
+            IReadOnlyCollection<Guid> Granted,
+            IReadOnlyCollection<Guid> Denied,
+            IReadOnlyCollection<Guid> RemovedAllowed,
+            IReadOnlyCollection<Guid> RemovedDenied);
+
+        private sealed record GroupMemberships(List<UserGroup> All, HashSet<Guid> ActiveUserIds);
     }
 }

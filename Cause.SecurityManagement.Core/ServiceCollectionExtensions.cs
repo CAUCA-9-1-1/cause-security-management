@@ -43,8 +43,6 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ITokenGenerator, TokenGenerator>();
         services.AddScoped<ITokenReader, TokenReader>();
         services.AddScoped<IExternalSystemAuthenticationService, ExternalSystemAuthenticationService>();
-        services.AddScoped<IGroupManagementService, BaseGroupManagementService>();
-        services.AddScoped<IPermissionManagementService, BasePermissionManagementService<TUser>>();
         services.AddScoped<IGroupManagementApiService, GroupManagementApiService<TUser>>();
         services.AddScoped<IUserSearchService, UserSearchService<TUser>>();
         services.AddScoped<IPermissionCatalogService, PermissionCatalogService<TUser>>();

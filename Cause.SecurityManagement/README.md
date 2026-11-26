@@ -23,14 +23,18 @@ This package depends on `Cause.SecurityManagement.Core` (and transitively on
 // Activate a controller by subclassing the abstract base:
 using Cause.SecurityManagement.Controllers.Management;
 
-public class GroupManagementController(
-    IGroupManagementApiService service,
-    IValidator<GroupDto> validator)
-    : BaseGroupManagementController(service, validator);
+[UserWithPermission(Permissions.CanManageGroups)]
+public class UserSearchController(IUserSearchService service)
+    : BaseUserSearchController(service);
 
 // Register the controllers:
 services.AddMvc(...).InjectSecurityControllers();
 ```
+
+`BaseGroupManagementController` is not an empty-subclass controller: it declares three abstract
+hooks (`CanManageGroupAsync`, `CanGrantPermissionsAsync`, `CanChangeMembershipAsync`) that the host
+implements; see the repository README. Gate every management controller with a permission attribute, as the
+example above does (`Permissions` is your own tag class).
 
 See the repository README for the full setup guide (configuration, models,
 `DbContext`, authentication, and the group & permission management API).

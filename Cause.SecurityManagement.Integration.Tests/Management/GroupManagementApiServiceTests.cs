@@ -129,6 +129,42 @@ public class GroupManagementApiServiceTests : IntegrationTestBase
         return user;
     }
 
+    [Test]
+    public async Task WhenGroupWasSaved_GetChanges_ShouldReportOnlyTheDifferenceWithoutWriting()
+    {
+        var keptUser = SeedUser("Grace", "Hopper");
+        var addedUser = SeedUser("Edsger", "Dijkstra");
+        var keptPermission = SeedModulePermission();
+        var addedPermission = SeedModulePermission();
+        var groupId = Guid.NewGuid();
+        var keptPermissionId = Guid.NewGuid();
+        await Service.SaveGroupAsync(new GroupDto
+        {
+            Id = groupId,
+            Name = $"Group_{Guid.NewGuid():N}",
+            Permissions = [new GroupPermissionDto { Id = keptPermissionId, IdModulePermission = keptPermission.Id, IsAllowed = true }],
+            Users = [new GroupUserDto { Id = keptUser.Id }],
+        });
+
+        var changes = await Service.GetChangesAsync(new GroupDto
+        {
+            Id = groupId,
+            Name = "Renamed",
+            Permissions =
+            [
+                new GroupPermissionDto { Id = keptPermissionId, IdModulePermission = keptPermission.Id, IsAllowed = true },
+                new GroupPermissionDto { Id = Guid.NewGuid(), IdModulePermission = addedPermission.Id, IsAllowed = true },
+            ],
+            Users = [new GroupUserDto { Id = keptUser.Id }, new GroupUserDto { Id = addedUser.Id }],
+        });
+
+        changes.IsNewGroup.Should().BeFalse();
+        changes.GrantedModulePermissionIds.Should().BeEquivalentTo([addedPermission.Id]);
+        changes.AddedUserIds.Should().BeEquivalentTo([addedUser.Id]);
+        changes.RemovedUserIds.Should().BeEmpty();
+        (await Service.GetGroupAsync(groupId))!.Name.Should().NotBe("Renamed");
+    }
+
     private ModulePermission SeedModulePermission()
     {
         var module = new Module { Id = Guid.NewGuid(), Name = $"module_{Guid.NewGuid():N}", Tag = $"mod_{Guid.NewGuid():N}" };

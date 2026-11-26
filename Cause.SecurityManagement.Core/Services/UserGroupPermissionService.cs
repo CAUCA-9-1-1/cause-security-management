@@ -17,8 +17,8 @@ namespace Cause.SecurityManagement.Core.Services
 
         public bool CurrentUserHasRequiredPermissionForAllGroupsAccess()
         {
-            return string.IsNullOrWhiteSpace(configuration.RequiredPermissionForAllGroupsAccess)
-                   || userPermissionService.HasPermission(currentUserService.GetUserId(), configuration.RequiredPermissionForAllGroupsAccess);
+            return !string.IsNullOrWhiteSpace(configuration.RequiredPermissionForAllGroupsAccess)
+                   && userPermissionService.HasPermission(currentUserService.GetUserId(), configuration.RequiredPermissionForAllGroupsAccess);
         }
 
         public bool CurrentUserHasRequiredPermissionForGroupsAccess(Guid groupId)

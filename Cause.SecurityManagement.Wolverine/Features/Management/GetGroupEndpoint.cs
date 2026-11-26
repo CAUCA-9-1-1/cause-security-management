@@ -10,8 +10,12 @@ public class GetGroupEndpoint
     public static async Task<IResult> Handle(
         Guid groupId,
         IGroupManagementApiService groupService,
+        IGroupManagementAuthorizer authorizer,
         CancellationToken cancellationToken)
     {
+        if (!await authorizer.CanManageGroupAsync(groupId, false, cancellationToken))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
         var group = await groupService.GetGroupAsync(groupId, cancellationToken);
         return group is null ? Results.NotFound() : Results.Ok(group);
     }

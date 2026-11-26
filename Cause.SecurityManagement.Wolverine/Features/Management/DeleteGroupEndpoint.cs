@@ -10,8 +10,12 @@ public class DeleteGroupEndpoint
     public static async Task<IResult> Handle(
         Guid groupId,
         IGroupManagementApiService groupService,
+        IGroupManagementAuthorizer authorizer,
         CancellationToken cancellationToken)
     {
+        if (!await authorizer.CanManageGroupAsync(groupId, false, cancellationToken))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
         return await groupService.DeleteGroupAsync(groupId, cancellationToken)
             ? Results.NoContent()
             : Results.NotFound();

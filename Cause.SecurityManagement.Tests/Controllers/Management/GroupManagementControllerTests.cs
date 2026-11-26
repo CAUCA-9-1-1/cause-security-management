@@ -21,6 +21,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
     {
         private IGroupManagementApiService groupService;
         private IValidator<GroupDto> validator;
+        private IGroupManagementAuthorizer authorizer;
         private TestableGroupManagementController controller;
 
         [SetUp]
@@ -28,7 +29,13 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         {
             groupService = Substitute.For<IGroupManagementApiService>();
             validator = Substitute.For<IValidator<GroupDto>>();
-            controller = new TestableGroupManagementController(groupService, validator)
+            authorizer = Substitute.For<IGroupManagementAuthorizer>();
+            groupService.GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
+            groupService.GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<Guid>());
+            authorizer.CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(true);
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
+            authorizer.CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
+            controller = new TestableGroupManagementController(groupService, validator, authorizer)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
                 ProblemDetailsFactory = new TestProblemDetailsFactory(),
@@ -44,6 +51,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             var result = await controller.DeleteGroupAsync(groupId, CancellationToken.None);
 
             result.Should().BeOfType<NoContentResult>();
+            await authorizer.Received(1).CanManageGroupAsync(groupId, false, Arg.Any<CancellationToken>());
         }
 
         [Test]
@@ -57,20 +65,32 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         }
 
         [Test]
+        public async Task WhenCallerMayNotManageGroup_DeleteGroup_ShouldReturnForbiddenWithoutDeleting()
+        {
+            var groupId = Guid.NewGuid();
+            authorizer.CanManageGroupAsync(groupId, false, Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.DeleteGroupAsync(groupId, CancellationToken.None);
+
+            result.Should().BeOfType<StatusCodeResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            await groupService.DidNotReceive().DeleteGroupAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
         public async Task WhenGroupIsValid_SaveGroup_ShouldReturnOkWithSavedGroup()
         {
             var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
             var saved = new GroupDto { Id = group.Id, Name = "Dispatchers" };
-            validator.ValidateAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>()).Returns(new ValidationResult());
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
             groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(saved);
 
             var result = await controller.SaveGroupAsync(group, CancellationToken.None);
 
-            (result.Result as OkObjectResult)?.Value.Should().Be(saved);
+            result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().Be(saved);
         }
 
         [Test]
-        public async Task WhenGroupIsInvalid_SaveGroup_ShouldReturnBadRequest()
+        public async Task WhenGroupIsInvalid_SaveGroup_ShouldReturnBadRequestBeforeAnyLookupOrHook()
         {
             var group = new GroupDto { Id = Guid.NewGuid() };
             validator.ValidateAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>())
@@ -78,8 +98,238 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
 
             var result = await controller.SaveGroupAsync(group, CancellationToken.None);
 
-            (result.Result as ObjectResult)?.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            result.Result.Should().BeAssignableTo<ObjectResult>().Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            await groupService.DidNotReceive().GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().GetChangesAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
             await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenGroupAlreadyExists_SaveGroup_ShouldPassIsNewGroupFalseToTheManageHook()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id }, groupExists: true);
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            await authorizer.Received(1).CanManageGroupAsync(group.Id, false, Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenGroupIsNew_SaveGroup_ShouldPassIsNewGroupTrueToTheManageHook()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id, IsNewGroup = true }, groupExists: false);
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            await authorizer.Received(1).CanManageGroupAsync(group.Id, true, Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenSaving_SaveGroup_ShouldRunTheManageHookBeforeTheGroupContentIsCompared()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            Received.InOrder(() =>
+            {
+                authorizer.CanManageGroupAsync(group.Id, false, Arg.Any<CancellationToken>());
+                groupService.GetUnassignableMemberIdsAsync(group, Arg.Any<CancellationToken>());
+                groupService.GetChangesAsync(group, Arg.Any<CancellationToken>());
+                groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>());
+            });
+        }
+
+        [Test]
+        public async Task WhenCallerMayNotManageGroup_SaveGroup_ShouldReturnForbiddenWithoutReadingOrSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges
+            {
+                GroupId = group.Id,
+                GrantedModulePermissionIds = new[] { Guid.NewGuid() },
+                AddedUserIds = new[] { Guid.NewGuid() },
+            });
+            authorizer.CanManageGroupAsync(group.Id, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await groupService.DidNotReceive().GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().GetChangesAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenAnAddedMemberIsUnknownOrInactive_SaveGroup_ShouldReturnBadRequestOnUsersBeforeTheDiff()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
+            groupService.GetUnassignableMemberIdsAsync(group, Arg.Any<CancellationToken>()).Returns(new[] { Guid.NewGuid() });
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            var objectResult = result.Result.Should().BeAssignableTo<ObjectResult>().Which;
+            objectResult.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            objectResult.Value.Should().BeOfType<ValidationProblemDetails>().Which.Errors.Should().ContainKey("Users");
+            await groupService.DidNotReceive().GetChangesAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenGrantedPermissionsAndGrantIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            var changes = new GroupChanges { GroupId = group.Id, GrantedModulePermissionIds = new[] { Guid.NewGuid() } };
+            ArrangeValidGroup(group, changes);
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await authorizer.Received(1).CanGrantPermissionsAsync(changes, Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyDeniedPermissionsChangeAndGrantIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id, DeniedModulePermissionIds = new[] { Guid.NewGuid() } });
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyAllowedPermissionsAreRemovedAndGrantIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id, RemovedAllowedModulePermissionIds = new[] { Guid.NewGuid() } });
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyDenialsAreLiftedAndGrantIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id, RemovedDeniedModulePermissionIds = new[] { Guid.NewGuid() } });
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyAssignableByAllUsersChangesAndGrantIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers", AssignableByAllUsers = true };
+            var changes = new GroupChanges { GroupId = group.Id, AssignableByAllUsersChanged = true, AssignableByAllUsers = true };
+            ArrangeValidGroup(group, changes);
+            authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await authorizer.Received(1).CanGrantPermissionsAsync(changes, Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenMembersAreAddedAndMembershipIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            var changes = new GroupChanges
+            {
+                GroupId = group.Id,
+                AddedUserIds = new[] { Guid.NewGuid() },
+                RemovedUserIds = new[] { Guid.NewGuid() },
+            };
+            ArrangeValidGroup(group, changes);
+            authorizer.CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await authorizer.Received(1).CanChangeMembershipAsync(changes, Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyMembersAreRemovedAndMembershipIsRefused_SaveGroup_ShouldReturnForbiddenWithoutSaving()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            var changes = new GroupChanges { GroupId = group.Id, RemovedUserIds = new[] { Guid.NewGuid() } };
+            ArrangeValidGroup(group, changes);
+            authorizer.CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            AssertForbidden(result);
+            await authorizer.Received(1).CanChangeMembershipAsync(changes, Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyTheNameChanges_SaveGroup_ShouldNotCallGrantOrMembershipHooks()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Renamed" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            result.Result.Should().BeOfType<OkObjectResult>();
+            await authorizer.Received(1).CanManageGroupAsync(group.Id, false, Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyPermissionsChange_SaveGroup_ShouldNotCallMembershipHook()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            var changes = new GroupChanges { GroupId = group.Id, GrantedModulePermissionIds = new[] { Guid.NewGuid() } };
+            ArrangeValidGroup(group, changes);
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            await authorizer.Received(1).CanGrantPermissionsAsync(changes, Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenOnlyMembersChange_SaveGroup_ShouldNotCallGrantHook()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            var changes = new GroupChanges { GroupId = group.Id, AddedUserIds = new[] { Guid.NewGuid() } };
+            ArrangeValidGroup(group, changes);
+            groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>()).Returns(group);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            await authorizer.Received(1).CanChangeMembershipAsync(changes, Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
         }
 
         [Test]
@@ -91,7 +341,12 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
 
             var result = await controller.GetGroupAsync(groupId, CancellationToken.None);
 
-            (result.Result as OkObjectResult)?.Value.Should().Be(group);
+            result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().Be(group);
+            Received.InOrder(() =>
+            {
+                authorizer.CanManageGroupAsync(groupId, false, Arg.Any<CancellationToken>());
+                groupService.GetGroupAsync(groupId, Arg.Any<CancellationToken>());
+            });
         }
 
         [Test]
@@ -105,14 +360,26 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         }
 
         [Test]
+        public async Task WhenCallerMayNotManageGroup_GetGroup_ShouldReturnForbiddenWithoutReading()
+        {
+            var groupId = Guid.NewGuid();
+            authorizer.CanManageGroupAsync(groupId, false, Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.GetGroupAsync(groupId, CancellationToken.None);
+
+            AssertForbidden(result);
+            await groupService.DidNotReceive().GetGroupAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
         public async Task WhenNameIsAvailable_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableTrue()
         {
             groupService.IsGroupNameAvailableAsync("Dispatchers", null, Arg.Any<CancellationToken>()).Returns(true);
 
             var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", null, CancellationToken.None);
 
-            var dto = (result.Result as OkObjectResult)?.Value as GroupNameAvailabilityDto;
-            dto?.IsAvailable.Should().BeTrue();
+            result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<GroupNameAvailabilityDto>()
+                .Which.IsAvailable.Should().BeTrue();
         }
 
         [Test]
@@ -122,14 +389,37 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
 
             var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", null, CancellationToken.None);
 
-            var dto = (result.Result as OkObjectResult)?.Value as GroupNameAvailabilityDto;
-            dto?.IsAvailable.Should().BeFalse();
+            result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<GroupNameAvailabilityDto>()
+                .Which.IsAvailable.Should().BeFalse();
+        }
+
+        private static void AssertForbidden(ActionResult<GroupDto> result)
+        {
+            result.Result.Should().BeOfType<StatusCodeResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+        }
+
+        private void ArrangeValidGroup(GroupDto group, GroupChanges changes, bool groupExists = true)
+        {
+            validator.ValidateAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>()).Returns(new ValidationResult());
+            groupService.GroupExistsAsync(group.Id, Arg.Any<CancellationToken>()).Returns(groupExists);
+            groupService.GetChangesAsync(group, Arg.Any<CancellationToken>()).Returns(changes);
         }
 
         private sealed class TestableGroupManagementController(
             IGroupManagementApiService groupService,
-            IValidator<GroupDto> groupValidator)
-            : BaseGroupManagementController(groupService, groupValidator);
+            IValidator<GroupDto> groupValidator,
+            IGroupManagementAuthorizer authorizer)
+            : BaseGroupManagementController(groupService, groupValidator)
+        {
+            protected override Task<bool> CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken cancellationToken)
+                => authorizer.CanManageGroupAsync(groupId, isNewGroup, cancellationToken);
+
+            protected override Task<bool> CanGrantPermissionsAsync(GroupChanges changes, CancellationToken cancellationToken)
+                => authorizer.CanGrantPermissionsAsync(changes, cancellationToken);
+
+            protected override Task<bool> CanChangeMembershipAsync(GroupChanges changes, CancellationToken cancellationToken)
+                => authorizer.CanChangeMembershipAsync(changes, cancellationToken);
+        }
 
         private sealed class TestProblemDetailsFactory : ProblemDetailsFactory
         {

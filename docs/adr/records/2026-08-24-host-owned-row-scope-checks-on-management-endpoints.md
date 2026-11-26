@@ -1,6 +1,6 @@
 # Host-Owned Row-Scope Checks On Management Endpoints
 
-* Status: accepted
+* Status: superseded by [2026-11-26-host-owned-authorization-hooks-on-management-endpoints](2026-11-26-host-owned-authorization-hooks-on-management-endpoints.md)
 * Date: 2026-08-24
 * Deciders: Cause.SecurityManagement maintainers
 * Technical Story: Issue #117

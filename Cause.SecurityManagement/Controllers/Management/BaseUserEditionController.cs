@@ -197,7 +197,7 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
     /// Abstract, and called on both creation and update, for the same reason
     /// <see cref="CanEditUserAsync"/> is abstract: a permissive default fails silently, and this
     /// records the decision. A host with genuinely no group-grant rule returns <c>true</c> explicitly.
-    /// See the ADR on host-owned row-scope checks on management endpoints for the reasoning behind
+    /// See the ADR "Host-Owned Authorization Hooks On Management Endpoints" for the reasoning behind
     /// choosing an abstract member over a documented convention here.
     /// </para>
     /// </remarks>
