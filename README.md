@@ -127,17 +127,18 @@ Migration notes:
 
   | Hook | Called by | Receives |
   |------|-----------|----------|
-  | `CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken)` | `GET {groupId}`, `DELETE {groupId}` and `POST`, always, before the group's content is read or written | The group identifier, and `isNewGroup`, `true` only when a `POST` creates the group (the identifier is then the one the client generated); `GET` and `DELETE` pass `false` |
+  | `CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken)` | `GET {groupId}`, `DELETE {groupId}`, `POST` and `GET name-availability`, always, before the group's content is read or written | The group identifier, and `isNewGroup`, `true` when a `POST` creates the group or when a name is checked for a group that does not exist yet (the identifier is then the one the client generated); `GET {groupId}` and `DELETE` pass `false` |
   | `CanGrantPermissionsAsync(GroupChanges, CancellationToken)` | `POST`, only when `GroupChanges.ChangesPermissions` is `true` | The difference with the stored group, not the full payload |
   | `CanChangeMembershipAsync(GroupChanges, CancellationToken)` | `POST`, only when `GroupChanges.ChangesMembership` is `true` | The difference with the stored group |
 
   `GroupChanges` carries `GroupId`, `IsNewGroup`, `GrantedModulePermissionIds` (permissions added as allowed or flipped to allowed), `DeniedModulePermissionIds` (added as denied or flipped to denied), `RemovedAllowedModulePermissionIds` (allow rows removed, which restricts the group) and `RemovedDeniedModulePermissionIds` (deny rows removed, which lifts a denial and loosens the group, because a denial always wins). A row re-pointed to another module permission lists its old module permission in the removed list matching its old `IsAllowed`, and its new one under granted or denied, `AssignableByAllUsersChanged` with the new value in `AssignableByAllUsers`, `AddedUserIds` and `RemovedUserIds` (distinct). `ChangesPermissions` is `true` when any permission list is not empty or `AssignableByAllUsersChanged` is `true`; `ChangesMembership` is `true` when users are added or removed. These two predicates decide which hooks run, in the MVC controller and in the Wolverine endpoint alike.
 
-  `POST` runs in this order and the first refusal stops the request with nothing written: payload validation (400); the existence check of the group; `CanManageGroupAsync`; a check that every added user exists and is active (400, error on `Users`); the comparison with the stored group; `CanGrantPermissionsAsync`; `CanChangeMembershipAsync`; the save. A rename alone calls only `CanManageGroupAsync`. The manage hook runs before the group's content is read.
+  `POST` runs in this order and the first refusal stops the request with nothing written: payload validation (400); the existence check of the group; `CanManageGroupAsync`; a check that no other group already uses the name (400, error on `Name`); a check that every added user exists and is active (400, error on `Users`); the comparison with the stored group; `CanGrantPermissionsAsync`; `CanChangeMembershipAsync`; the save. A rename alone calls only `CanManageGroupAsync`. The manage hook runs before the group's content is read.
 
   `CanManageGroupAsync` is the single decision for creating, reading, editing and deleting a group. `DELETE` calls no other hook, and deleting a group removes all of its permission rows (denials included) and its memberships, so a host that wants deletion held to a stricter rule applies it inside `CanManageGroupAsync`.
 
   Members whose user is inactive are never removed by a save and never appear in `RemovedUserIds`: the group payload read through `GET` lists active members only, so a rename of a group with inactive members changes nothing, and a reactivated user keeps their groups.
+
 
   ```csharp
   [UserWithPermission(Permissions.CanManageGroups)]
@@ -177,7 +178,15 @@ Migration notes:
   `IGroupScopeReader` is your own service. A hook that only reads `GrantedModulePermissionIds` would approve a toggle of `AssignableByAllUsers`, and the lifting of a denial through `RemovedDeniedModulePermissionIds`, without looking at them, so decide about both explicitly. Removing a member from a group that carries denials also lifts those denials for that member, so `CanChangeMembershipAsync` should treat removals with that in mind. `IGroupManagementApiService` gains `GetChangesAsync(GroupDto, CancellationToken)`, `GroupExistsAsync(Guid, CancellationToken)` and `GetUnassignableMemberIdsAsync(GroupDto, CancellationToken)`, which the controller uses.
 - Never implement a hook, or the Wolverine authorizer, as an unconditional `true` just to compile: it removes the check it stands for. A host with genuinely no rule for one of them says so with an explicit `true` and accepts that decision. A subclass that overrides a group action without calling `base` bypasses the hooks.
 - The difference is computed before the write. A concurrent edit of the same group by another administrator between the comparison and the write is not detected, so the hooks decide on the state that was read.
-- Wolverine hosts: `GetGroupEndpoint`, `DeleteGroupEndpoint` and `SaveGroupEndpoint` apply the same rules through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), which has the same three methods with the same arguments. The library registers no implementation, so register your own:
+- `name-availability` is now `GET GroupManagement/name-availability?name=...&groupId=...` and the optional exclusion parameter it used to take is replaced by the required `groupId`. Group names are now unique on save.
+
+    - `groupId` is required, a missing or malformed value answers 400. It is the identifier of the group being created or edited, the client-generated one for a new group, and that group's own current name never counts as a conflict.
+    - The caller must pass the same `CanManageGroupAsync(groupId, isNewGroup, ...)` decision as the other group actions, taken before any group name is read; a refusal answers 403. `isNewGroup` is `true` when no group exists with that identifier.
+    - The response is unchanged: `{ "isAvailable": true | false }`. The comparison ignores case and a blank name is never available. The MVC action and the Wolverine endpoint behave the same way.
+    - `POST` answers 400 with an error on `Name` ("Another group already uses this name.") when another group already uses the name, before any hook other than `CanManageGroupAsync` runs and with nothing written.
+    - Groups that already share a name keep working for reads, but one of them must be renamed before such a group can be saved again, because the save rule applies to every save, not only to creations.
+    - There is no unique index on the group name column: two concurrent creations with the same name can both succeed, so the check is a guard against honest mistakes rather than a database guarantee.
+- Wolverine hosts: `GetGroupEndpoint`, `DeleteGroupEndpoint`, `SaveGroupEndpoint` and `GetGroupNameAvailabilityEndpoint` apply the same rules through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), which has the same three methods with the same arguments. The library registers no implementation, so register your own:
   ```csharp
   builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
   ```
@@ -361,6 +370,7 @@ permission attribute and the row-scope checks each expects a host to add.
 | `DELETE` | `GroupManagement/{groupId}` | Delete a group and its dependents (`204` / `403` / `404`) |
 | `POST`   | `GroupManagement` | **Upsert** a group (client generates the ids), its permission overrides and its membership (`200` / `400` / `403`) |
 | `GET`    | `GroupManagement/{groupId}` | Full group payload (`200` / `403` / `404`) |
+| `GET`    | `GroupManagement/name-availability` | Whether a group name is free, `groupId` required (`200` / `400` / `403`) |
 | `POST`   | `UserSearch` | Server-side paged search over active users (group member selection) |
 | `GET`    | `PermissionManagement` | The assignable module-permission catalog |
 
@@ -416,9 +426,14 @@ public class GroupManagementController(
 }
 ```
 
-`name-availability` only reports whether a name is free and runs no hook. The difference is computed
-before the write, so a concurrent edit of the same group by another administrator between the two is
-not detected.
+`GET name-availability?name=...&groupId=...` requires `groupId` (400 when missing), runs
+`CanManageGroupAsync(groupId, isNewGroup, ...)` before reading any name (403 when refused) and
+answers `{ "isAvailable": ... }`. `POST` refuses a name already used by another group (400 on `Name`).
+Both rules and the migration of existing duplicate names are described under
+[Breaking changes: group management](#breaking-changes-group-management). There is no unique index,
+so two concurrent creations can still produce a duplicate. The difference with the stored group is
+computed before the write, so a concurrent edit of the same group by another administrator between
+the two is not detected.
 
 ## User edition controller
 
@@ -751,9 +766,10 @@ All routes mirror the ones provided by `Cause.SecurityManagement` so existing cl
 | `POST` | `/api/Authentication/RefreshForExternalSystem` | Anonymous | Legacy alias |
 | `GET`  | `/api/KeycloakConfiguration` | Anonymous | Returns Keycloak config for web clients |
 | `GET`  | `/api/Me` | `RegularUser / Administrator / Console` | Returns current user claims |
-| `DELETE` | `/GroupManagement/{groupId}` | Authenticated + `IGroupManagementAuthorizer` | Delete a group and its dependents (`403` when refused) |
+| `DELETE` | `/GroupManagement/{groupId:guid}` | Authenticated + `IGroupManagementAuthorizer` | Delete a group and its dependents (`403` when refused) |
 | `POST` | `/GroupManagement` | Authenticated + `IGroupManagementAuthorizer` | Upsert a group, its permissions and membership (`403` when refused) |
-| `GET`  | `/GroupManagement/{groupId}` | Authenticated + `IGroupManagementAuthorizer` | Full group payload (`403` when refused) |
+| `GET`  | `/GroupManagement/{groupId:guid}` | Authenticated + `IGroupManagementAuthorizer` | Full group payload (`403` when refused) |
+| `GET`  | `/GroupManagement/name-availability` | Authenticated + `IGroupManagementAuthorizer` | Whether a group name is free, `groupId` required (`400` when missing, `403` when refused) |
 | `POST` | `/UserSearch` | Authenticated | Paged active-user search (group member selection) |
 | `GET`  | `/PermissionManagement` | Authenticated | Assignable module-permission catalog |
 

@@ -18,8 +18,8 @@ namespace Cause.SecurityManagement.Core.Services.Management
         /// <summary>
         /// Whether the current caller may create, read, edit or delete <paramref name="groupId"/>.
         /// This single decision covers all four; deleting a group also removes all of its permission
-        /// rows (denials included) and its memberships. Called before the group's content is read.
-        /// <paramref name="isNewGroup"/> is <c>true</c> only when a save creates the group, in which
+        /// rows (denials included) and its memberships. Also called by the name-availability check. Called before the group's content is read.
+        /// <paramref name="isNewGroup"/> is <c>true</c> when a save creates the group or when a name is checked for a group that does not exist yet, in which
         /// case <paramref name="groupId"/> is the identifier the client generated.
         /// </summary>
         Task<bool> CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken cancellationToken);

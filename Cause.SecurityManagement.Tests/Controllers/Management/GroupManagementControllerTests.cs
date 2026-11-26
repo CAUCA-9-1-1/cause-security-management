@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
@@ -31,6 +32,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             validator = Substitute.For<IValidator<GroupDto>>();
             authorizer = Substitute.For<IGroupManagementAuthorizer>();
             groupService.GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
+            groupService.IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>()).Returns(true);
             groupService.GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<Guid>());
             authorizer.CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(true);
             authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
@@ -141,6 +143,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             Received.InOrder(() =>
             {
                 authorizer.CanManageGroupAsync(group.Id, false, Arg.Any<CancellationToken>());
+                groupService.IsGroupNameAvailableAsync(group.Name, group.Id, Arg.Any<CancellationToken>());
                 groupService.GetUnassignableMemberIdsAsync(group, Arg.Any<CancellationToken>());
                 groupService.GetChangesAsync(group, Arg.Any<CancellationToken>());
                 groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>());
@@ -374,9 +377,10 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         [Test]
         public async Task WhenNameIsAvailable_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableTrue()
         {
-            groupService.IsGroupNameAvailableAsync("Dispatchers", null, Arg.Any<CancellationToken>()).Returns(true);
+            var groupId = Guid.NewGuid();
+            groupService.IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>()).Returns(true);
 
-            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", null, CancellationToken.None);
+            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", groupId, CancellationToken.None);
 
             result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<GroupNameAvailabilityDto>()
                 .Which.IsAvailable.Should().BeTrue();
@@ -385,12 +389,134 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         [Test]
         public async Task WhenNameIsTaken_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableFalse()
         {
-            groupService.IsGroupNameAvailableAsync("Dispatchers", null, Arg.Any<CancellationToken>()).Returns(false);
+            var groupId = Guid.NewGuid();
+            groupService.IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>()).Returns(false);
 
-            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", null, CancellationToken.None);
+            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", groupId, CancellationToken.None);
 
             result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<GroupNameAvailabilityDto>()
                 .Which.IsAvailable.Should().BeFalse();
+        }
+
+        [Test]
+        public async Task WhenNameIsBlank_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableFalse()
+        {
+            var groupId = Guid.NewGuid();
+            groupService.IsGroupNameAvailableAsync("  ", groupId, Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.GetGroupNameAvailabilityAsync("  ", groupId, CancellationToken.None);
+
+            result.Result.Should().BeOfType<OkObjectResult>().Which.Value.Should().BeOfType<GroupNameAvailabilityDto>()
+                .Which.IsAvailable.Should().BeFalse();
+        }
+
+        [Test]
+        public async Task WhenChecking_GetGroupNameAvailability_ShouldExcludeTheGivenGroupFromTheConflictCheck()
+        {
+            var groupId = Guid.NewGuid();
+
+            await controller.GetGroupNameAvailabilityAsync("Dispatchers", groupId, CancellationToken.None);
+
+            await groupService.Received(1).IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>());
+        }
+
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        public async Task WhenChecking_GetGroupNameAvailability_ShouldPassIsNewGroupToTheManageHook(bool groupExists, bool expectedIsNewGroup)
+        {
+            var groupId = Guid.NewGuid();
+            groupService.GroupExistsAsync(groupId, Arg.Any<CancellationToken>()).Returns(groupExists);
+
+            await controller.GetGroupNameAvailabilityAsync("Dispatchers", groupId, CancellationToken.None);
+
+            await authorizer.Received(1).CanManageGroupAsync(groupId, expectedIsNewGroup, Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenCallerMayNotManageGroup_GetGroupNameAvailability_ShouldReturnForbiddenWithoutReadingNames()
+        {
+            var groupId = Guid.NewGuid();
+            authorizer.CanManageGroupAsync(groupId, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", groupId, CancellationToken.None);
+
+            result.Result.Should().BeOfType<StatusCodeResult>().Which.StatusCode.Should().Be(StatusCodes.Status403Forbidden);
+            await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenGroupIdBindingFailed_GetGroupNameAvailability_ShouldReturnBadRequestWithoutAnyLookup()
+        {
+            controller.ModelState.AddModelError("groupId", "A value for the groupId parameter was not provided.");
+
+            var result = await controller.GetGroupNameAvailabilityAsync("Dispatchers", Guid.Empty, CancellationToken.None);
+
+            var objectResult = result.Result.Should().BeAssignableTo<ObjectResult>().Which;
+            objectResult.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            objectResult.Value.Should().BeOfType<ValidationProblemDetails>().Which.Errors.Should().ContainKey("groupId");
+            await groupService.DidNotReceive().GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public void WhenReadingTheActionContract_GetGroupNameAvailability_ShouldRequireGroupIdBinding()
+        {
+            var parameter = typeof(BaseGroupManagementController)
+                .GetMethod(nameof(BaseGroupManagementController.GetGroupNameAvailabilityAsync))!
+                .GetParameters()
+                .Single(candidate => candidate.Name == "groupId");
+
+            parameter.GetCustomAttributes(typeof(BindRequiredAttribute), false).Should().ContainSingle();
+        }
+
+        [Test]
+        public void WhenReadingTheActionContract_GetGroupNameAvailability_ShouldAcceptAMissingName()
+        {
+            var parameter = typeof(BaseGroupManagementController)
+                .GetMethod(nameof(BaseGroupManagementController.GetGroupNameAvailabilityAsync))!
+                .GetParameters()
+                .Single(candidate => candidate.Name == "name");
+
+            new System.Reflection.NullabilityInfoContext().Create(parameter).WriteState
+                .Should().Be(System.Reflection.NullabilityState.Nullable);
+        }
+
+        [Test]
+        public async Task WhenNameBelongsToAnotherGroup_SaveGroup_ShouldReturnBadRequestOnNameWithoutHooksOrWrite()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges
+            {
+                GroupId = group.Id,
+                GrantedModulePermissionIds = new[] { Guid.NewGuid() },
+                AddedUserIds = new[] { Guid.NewGuid() },
+            });
+            groupService.IsGroupNameAvailableAsync(group.Name, group.Id, Arg.Any<CancellationToken>()).Returns(false);
+
+            var result = await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            var objectResult = result.Result.Should().BeAssignableTo<ObjectResult>().Which;
+            objectResult.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            objectResult.Value.Should().BeOfType<ValidationProblemDetails>().Which.Errors["Name"]
+                .Should().Contain("Another group already uses this name.");
+            await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await groupService.DidNotReceive().GetChangesAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+            await authorizer.DidNotReceive().CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task WhenCallerMayNotManageGroup_SaveGroup_ShouldNotCheckTheNameAvailability()
+        {
+            var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+            ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
+            authorizer.CanManageGroupAsync(group.Id, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            await controller.SaveGroupAsync(group, CancellationToken.None);
+
+            await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
         }
 
         private static void AssertForbidden(ActionResult<GroupDto> result)

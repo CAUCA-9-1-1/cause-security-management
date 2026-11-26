@@ -44,7 +44,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
         /// <summary>
         /// Returns <c>true</c> when no other group already owns <paramref name="name"/>.
-        /// Pass <paramref name="excludeGroupId"/> when editing an existing group so that group's
+        /// Pass <paramref name="excludeGroupId"/> with the identifier of the group being created or edited so that group's
         /// current name is not counted as a conflict. A null or whitespace name is never available.
         /// The comparison is case-insensitive.
         /// </summary>

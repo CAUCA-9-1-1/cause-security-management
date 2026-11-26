@@ -9,6 +9,7 @@ namespace Cause.SecurityManagement.Wolverine.Features.Management;
 public class SaveGroupEndpoint
 {
     private const string UnassignableMembersMessage = "Every added user must exist and be active.";
+    private const string DuplicateNameMessage = "Another group already uses this name.";
 
     [WolverinePost("/GroupManagement")]
     public static async Task<IResult> Handle(
@@ -25,6 +26,14 @@ public class SaveGroupEndpoint
         var isNewGroup = !await groupService.GroupExistsAsync(group.Id, cancellationToken);
         if (!await authorizer.CanManageGroupAsync(group.Id, isNewGroup, cancellationToken))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+        if (!await groupService.IsGroupNameAvailableAsync(group.Name, group.Id, cancellationToken))
+        {
+            return Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                [nameof(GroupDto.Name)] = [DuplicateNameMessage],
+            });
+        }
 
         var unassignableMemberIds = await groupService.GetUnassignableMemberIdsAsync(group, cancellationToken);
         if (unassignableMemberIds.Count > 0)

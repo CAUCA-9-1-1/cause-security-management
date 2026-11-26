@@ -28,6 +28,7 @@ public class ManagementEndpointsTests
         authorizer.CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
         groupService = Substitute.For<IGroupManagementApiService>();
         groupService.GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
+        groupService.IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>()).Returns(true);
         groupService.GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>()).Returns(Array.Empty<Guid>());
         authorizer.CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(true);
         userSearchService = Substitute.For<IUserSearchService>();
@@ -179,6 +180,7 @@ public class ManagementEndpointsTests
         Received.InOrder(() =>
         {
             authorizer.CanManageGroupAsync(group.Id, false, Arg.Any<CancellationToken>());
+            groupService.IsGroupNameAvailableAsync(group.Name, group.Id, Arg.Any<CancellationToken>());
             groupService.GetUnassignableMemberIdsAsync(group, Arg.Any<CancellationToken>());
             groupService.GetChangesAsync(group, Arg.Any<CancellationToken>());
             groupService.SaveGroupAsync(group, Arg.Any<CancellationToken>());
@@ -362,6 +364,123 @@ public class ManagementEndpointsTests
 
         await authorizer.Received(1).CanChangeMembershipAsync(changes, Arg.Any<CancellationToken>());
         await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenNameIsAvailable_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableTrue()
+    {
+        var groupId = Guid.NewGuid();
+        groupService.IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>()).Returns(true);
+
+        var result = await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None);
+
+        result.Should().BeOfType<Ok<GroupNameAvailabilityDto>>().Which.Value!.IsAvailable.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task WhenNameIsTaken_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableFalse()
+    {
+        var groupId = Guid.NewGuid();
+        groupService.IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None);
+
+        result.Should().BeOfType<Ok<GroupNameAvailabilityDto>>().Which.Value!.IsAvailable.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task WhenNameIsBlank_GetGroupNameAvailability_ShouldReturnOkWithIsAvailableFalse()
+    {
+        var groupId = Guid.NewGuid();
+        groupService.IsGroupNameAvailableAsync("  ", groupId, Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await GetGroupNameAvailabilityEndpoint.Handle("  ", groupId, groupService, authorizer, CancellationToken.None);
+
+        result.Should().BeOfType<Ok<GroupNameAvailabilityDto>>().Which.Value!.IsAvailable.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task WhenChecking_GetGroupNameAvailability_ShouldExcludeTheGivenGroupFromTheConflictCheck()
+    {
+        var groupId = Guid.NewGuid();
+
+        await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None);
+
+        await groupService.Received(1).IsGroupNameAvailableAsync("Dispatchers", groupId, Arg.Any<CancellationToken>());
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task WhenChecking_GetGroupNameAvailability_ShouldPassIsNewGroupToTheManageHook(bool groupExists, bool expectedIsNewGroup)
+    {
+        var groupId = Guid.NewGuid();
+        groupService.GroupExistsAsync(groupId, Arg.Any<CancellationToken>()).Returns(groupExists);
+
+        await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None);
+
+        await authorizer.Received(1).CanManageGroupAsync(groupId, expectedIsNewGroup, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenCallerMayNotManageGroup_GetGroupNameAvailability_ShouldReturnForbiddenWithoutReadingNames()
+    {
+        var groupId = Guid.NewGuid();
+        authorizer.CanManageGroupAsync(groupId, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status403Forbidden);
+        await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenGroupIdIsMissing_GetGroupNameAvailability_ShouldReturnBadRequestWithoutAnyLookup()
+    {
+        var result = await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", null, groupService, authorizer, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        result.Should().BeOfType<ProblemHttpResult>().Which.ProblemDetails.Should()
+            .BeOfType<HttpValidationProblemDetails>().Which.Errors.Should().ContainKey("groupId");
+        await groupService.DidNotReceive().GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        await authorizer.DidNotReceive().CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+        await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenNameBelongsToAnotherGroup_SaveGroup_ShouldReturnBadRequestOnNameWithoutHooksOrWrite()
+    {
+        var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+        ArrangeValidGroup(group, new GroupChanges
+        {
+            GroupId = group.Id,
+            GrantedModulePermissionIds = [Guid.NewGuid()],
+            AddedUserIds = [Guid.NewGuid()],
+        });
+        groupService.IsGroupNameAvailableAsync(group.Name, group.Id, Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await SaveGroupEndpoint.Handle(group, groupService, authorizer, validator, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        result.Should().BeOfType<ProblemHttpResult>().Which.ProblemDetails.Should()
+            .BeOfType<HttpValidationProblemDetails>().Which.Errors["Name"]
+            .Should().Contain("Another group already uses this name.");
+        await groupService.DidNotReceive().SaveGroupAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        await groupService.DidNotReceive().GetUnassignableMemberIdsAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        await groupService.DidNotReceive().GetChangesAsync(Arg.Any<GroupDto>(), Arg.Any<CancellationToken>());
+        await authorizer.DidNotReceive().CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+        await authorizer.DidNotReceive().CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenCallerMayNotManageGroup_SaveGroup_ShouldNotCheckTheNameAvailability()
+    {
+        var group = new GroupDto { Id = Guid.NewGuid(), Name = "Dispatchers" };
+        ArrangeValidGroup(group, new GroupChanges { GroupId = group.Id });
+        authorizer.CanManageGroupAsync(group.Id, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(false);
+
+        await SaveGroupEndpoint.Handle(group, groupService, authorizer, validator, CancellationToken.None);
+
+        await groupService.DidNotReceive().IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

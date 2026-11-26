@@ -2,6 +2,7 @@ using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Swashbuckle.AspNetCore.Annotations;
 
 namespace Cause.SecurityManagement.Controllers.Management;
@@ -74,23 +75,35 @@ public abstract class BaseGroupManagementController(
     : Controller
 {
     private const string UnassignableMembersMessage = "Every added user must exist and be active.";
+    private const string DuplicateNameMessage = "Another group already uses this name.";
 
     protected IGroupManagementApiService GroupService = groupService;
 
     [HttpGet("name-availability")]
     [ProducesResponseType<GroupNameAvailabilityDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [SwaggerResponse(StatusCodes.Status200OK, "Whether the group name is available", typeof(GroupNameAvailabilityDto))]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "The groupId query parameter is missing or is not a valid GUID", typeof(ValidationProblemDetails))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage this group")]
     [SwaggerOperation(
         Summary = "Checks whether a group name is available",
-        Description = "Returns isAvailable=false when another group already owns that name (case-insensitive). Pass excludeGroupId with the group's own identifier when editing an existing group so its current name does not count as a conflict. A null or whitespace name is never considered available. Requires an authenticated user.")]
+        Description = "groupId is required: it is the identifier of the group being created or edited (the client-generated one for a new group), and that group's own current name never counts as a conflict. Returns isAvailable=false when another group already owns the name (case-insensitive); a null or whitespace name is never available. Requires a caller the host allows to manage this group; the decision is taken before any group name is read (403).")]
     public virtual async Task<ActionResult<GroupNameAvailabilityDto>> GetGroupNameAvailabilityAsync(
-        [FromQuery] string name,
-        [FromQuery] Guid? excludeGroupId,
+        [FromQuery] string? name,
+        [FromQuery, BindRequired] Guid groupId,
         CancellationToken cancellationToken)
     {
-        var isAvailable = await GroupService.IsGroupNameAvailableAsync(name, excludeGroupId, cancellationToken);
+        if (!ModelState.IsValid)
+            return ValidationProblem(ModelState);
+
+        var isNewGroup = !await GroupService.GroupExistsAsync(groupId, cancellationToken);
+        if (!await CanManageGroupAsync(groupId, isNewGroup, cancellationToken))
+            return StatusCode(StatusCodes.Status403Forbidden);
+
+        var isAvailable = await GroupService.IsGroupNameAvailableAsync(name, groupId, cancellationToken);
         return Ok(new GroupNameAvailabilityDto { IsAvailable = isAvailable });
     }
 
@@ -126,12 +139,12 @@ public abstract class BaseGroupManagementController(
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [SwaggerResponse(StatusCodes.Status200OK, "The saved group", typeof(GroupDto))]
-    [SwaggerResponse(StatusCodes.Status400BadRequest, "The group payload is invalid, or adds a user that does not exist or is inactive", typeof(ValidationProblemDetails))]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "The group payload is invalid, its name is already used by another group, or it adds a user that does not exist or is inactive", typeof(ValidationProblemDetails))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage this group, change its permissions or change its membership")]
     [SwaggerOperation(
         Summary = "Creates or updates a group (upsert)",
-        Description = "The client generates the group and permission identifiers. The group is inserted when its identifier is unknown and updated otherwise, together with its permission overrides and membership; members whose user is inactive are left in place. The payload is validated first (400). Then the host decides, before the group's content is read, whether the caller may manage this group; added users must exist and be active (400); finally the payload is compared with the stored group. A caller that changes permissions or the assignable-by-all-users flag must be allowed to make those changes, and a caller that adds or removes members must be allowed to change the membership; a save that changes neither, such as a rename, needs neither. The first refusal answers 403 and nothing is written. Requires an authenticated user.")]
+        Description = "The client generates the group and permission identifiers. The group is inserted when its identifier is unknown and updated otherwise, together with its permission overrides and membership; members whose user is inactive are left in place. The payload is validated first (400). Then the host decides, before the group's content is read, whether the caller may manage this group; the name must not belong to another group, compared case-insensitively (400 on Name); added users must exist and be active (400); finally the payload is compared with the stored group. A caller that changes permissions or the assignable-by-all-users flag must be allowed to make those changes, and a caller that adds or removes members must be allowed to change the membership; a save that changes neither, such as a rename, needs neither. The first refusal answers 403 and nothing is written. Requires an authenticated user.")]
     public virtual async Task<ActionResult<GroupDto>> SaveGroupAsync([FromBody] GroupDto group, CancellationToken cancellationToken)
     {
         var validation = await groupValidator.ValidateAsync(group, cancellationToken);
@@ -145,6 +158,12 @@ public abstract class BaseGroupManagementController(
         var isNewGroup = !await GroupService.GroupExistsAsync(group.Id, cancellationToken);
         if (!await CanManageGroupAsync(group.Id, isNewGroup, cancellationToken))
             return StatusCode(StatusCodes.Status403Forbidden);
+
+        if (!await GroupService.IsGroupNameAvailableAsync(group.Name, group.Id, cancellationToken))
+        {
+            ModelState.AddModelError(nameof(GroupDto.Name), DuplicateNameMessage);
+            return ValidationProblem(ModelState);
+        }
 
         var unassignableMemberIds = await GroupService.GetUnassignableMemberIdsAsync(group, cancellationToken);
         if (unassignableMemberIds.Count > 0)
@@ -186,14 +205,14 @@ public abstract class BaseGroupManagementController(
 
     /// <summary>Whether the current caller may create, read, edit or delete <paramref name="groupId"/>.</summary>
     /// <remarks>
-    /// Called unconditionally by the read, delete and save actions, before the group's content is read
+    /// Called unconditionally by the read, delete, save and name-availability actions, before the group's content is read
     /// or written. This single decision authorizes creation, edition and deletion alike; deleting a
     /// group removes all of its permission rows (denials included) and its memberships, so a host that
     /// wants deletion held to a stricter rule than edition applies it here, using
     /// <paramref name="isNewGroup"/> and its own knowledge of the group.
     ///
     /// <para>
-    /// <paramref name="isNewGroup"/> is <c>true</c> only when a save creates the group; the read and
+    /// <paramref name="isNewGroup"/> is <c>true</c> when a save creates the group or when a name is checked for a group that does not exist yet; the read and
     /// delete actions pass <c>false</c>. For a new group, <paramref name="groupId"/> is the identifier
     /// the client generated, so a host decides explicitly whether its callers may create groups.
     /// </para>

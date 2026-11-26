@@ -6,7 +6,7 @@ namespace Cause.SecurityManagement.Wolverine.Features.Management;
 
 public class DeleteGroupEndpoint
 {
-    [WolverineDelete("/GroupManagement/{groupId}")]
+    [WolverineDelete("/GroupManagement/{groupId:guid}")]
     public static async Task<IResult> Handle(
         Guid groupId,
         IGroupManagementApiService groupService,
