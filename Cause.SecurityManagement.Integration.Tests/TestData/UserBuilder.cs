@@ -18,7 +18,6 @@ public class UserBuilder
     private bool _isActive = true;
     private bool _passwordMustReset = false;
     private bool _twoFactorEnabled = false;
-    private bool _useRawPassword = false;
 
     public UserBuilder(TestSecurityContext context, string packageName)
     {
@@ -35,14 +34,9 @@ public class UserBuilder
     public UserBuilder WithPasswordMustReset() { _passwordMustReset = true; return this; }
     public UserBuilder WithTwoFactorEnabled() { _twoFactorEnabled = true; return this; }
 
-    /// <summary>Stores the password as-is (unencoded) — used for temporary-password tests.</summary>
-    public UserBuilder WithRawPassword() { _useRawPassword = true; return this; }
-
     public TestUser Build()
     {
-        var storedPassword = _useRawPassword
-            ? _password
-            : new PasswordGenerator().EncodePassword(_password, _packageName);
+        var storedPassword = new PasswordGenerator().EncodePassword(_password, _packageName);
 
         var user = new TestUser
         {

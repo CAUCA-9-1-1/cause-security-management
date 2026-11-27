@@ -31,6 +31,7 @@ public class AdministratorUserGenerator<TUser>(
             LastName = "Cauca",
             UserName = "admin",
             IsActive = true,
+            PasswordMustBeResetAfterLogin = true,
             Password = new PasswordGenerator().EncodePassword("admincauca", configuration.PackageName)
         };
     }

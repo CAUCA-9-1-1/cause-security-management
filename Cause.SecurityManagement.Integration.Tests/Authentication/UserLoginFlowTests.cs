@@ -70,27 +70,18 @@ public class UserLoginFlowTests : IntegrationTestBase
     }
 
     [Test]
-    public async Task UserWithTemporaryPassword_WhenLoggingIn_ReturnsMustChangePassword()
+    public async Task UserWithPasswordMustBeResetFlag_WhenLoggingInWithStoredPasswordValue_ReturnsNull()
     {
-        // Temporary passwords are stored as-is (raw) in the database — not hashed
-        const string rawTempPassword = "Temp1234!";
-        var user = NewUser()
-            .WithRawPassword()
-            .WithPassword(rawTempPassword)
-            .WithPasswordMustReset()
-            .Build();
+        var user = NewUser().WithPassword("Temp1234!").WithPasswordMustReset().Build();
 
-        var result = await _authenticator.LoginAsync(user.UserName, rawTempPassword);
+        var result = await _authenticator.LoginAsync(user.UserName, user.Password);
 
-        result.Should().NotBeNull();
-        result!.MustChangePassword.Should().BeTrue();
-        result.AccessToken.Should().NotBeNullOrEmpty();
+        result.Should().BeNull();
     }
 
     [Test]
     public async Task UserWithPasswordMustBeResetFlag_WhenLoggingInWithRealPassword_ReturnsMustChangePassword()
     {
-        // Real (encoded) password but the flag is set — not a temp password path
         var builder = NewUser().WithPassword("Encoded1!").WithPasswordMustReset();
         var user = builder.Build();
 

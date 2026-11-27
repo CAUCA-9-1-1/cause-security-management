@@ -26,7 +26,7 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     {
         if (!HasLoginInformation(userName, password))
             return null;
-        var (entityFound, roles) = GetEntityWithTemporaryPassword(userName, password) ?? GetEntity(userName, password);
+        var (entityFound, roles) = GetEntity(userName, password);
         var (token, entity) = await GenerateTokenIfEntityCanLogInAsync(entityFound, roles);
         if (entity == null || token == null)
             return null;
@@ -45,16 +45,6 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     }
 
     private static bool HasLoginInformation(string userName, string password) => !string.IsNullOrWhiteSpace(userName) && !string.IsNullOrWhiteSpace(password);
-
-    protected virtual (TEntity entity, string role)? GetEntityWithTemporaryPassword(string userName, string password)
-    {
-        var tempUser = repository.GetEntityWithTemporaryPassword(userName, password);
-        if (tempUser != null && CanLogIn(tempUser))
-        {
-            return (tempUser, SecurityRoles.UserPasswordSetup);
-        }
-        return null;
-    }
 
     protected virtual async Task<(TEntityToken token, TEntity entity)> GenerateTokenIfEntityCanLogInAsync(TEntity entityFound, string role)
     {

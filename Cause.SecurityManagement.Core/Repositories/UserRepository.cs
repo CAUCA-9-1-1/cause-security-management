@@ -35,12 +35,6 @@ namespace Cause.SecurityManagement.Core.Repositories
                     .SingleOrDefault(user => user.Id == idUser && user.IsActive);
         }
 
-        public TUser GetEntityWithTemporaryPassword(string userName, string password)
-        {
-            return context.Users
-                .FirstOrDefault(user => user.UserName == userName && user.Password == password && user.PasswordMustBeResetAfterLogin && user.IsActive);
-        }
-
         public TUser GetEntity(string userName, string password)
         {
             return context.Users

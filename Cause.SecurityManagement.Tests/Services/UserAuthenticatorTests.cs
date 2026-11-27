@@ -58,7 +58,6 @@ public class UserAuthenticatorTests
     {
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        repository.GetEntityWithTemporaryPassword(Arg.Is(someUserName), Arg.Is(somePassword)).Returns((User)null);
         repository.GetEntity(Arg.Is(someUserName), Arg.Is(somePassword)).Returns((User)null);
 
         var result = await service.LoginAsync(someUserName, somePassword);
@@ -75,7 +74,7 @@ public class UserAuthenticatorTests
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = true };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer};
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup)).Returns(expectedUserToken);
-        repository.GetEntityWithTemporaryPassword(Arg.Is(someUserName), Arg.Is(somePassword)).Returns(someUser);
+        repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
@@ -92,7 +91,6 @@ public class UserAuthenticatorTests
         var somePassword = "aclkvjb";
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer };
-        repository.GetEntityWithTemporaryPassword(Arg.Is(someUserName), Arg.Is(somePassword)).Returns((User)null);
         repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User)).Returns(expectedUserToken);
 
@@ -112,7 +110,6 @@ public class UserAuthenticatorTests
         var somePassword = "aclkvjb";
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken();
-        repository.GetEntityWithTemporaryPassword(Arg.Is(someUserName), Arg.Is(somePassword)).Returns((User)null);
         repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor)).Returns(expectedUserToken);
 

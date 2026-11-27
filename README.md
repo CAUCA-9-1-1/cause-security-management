@@ -120,6 +120,19 @@ Migration notes:
   This is for server-side use only: never return these entities from a controller action.
 - `UserManagementService<TUser>.UpdateUser` removes permissions missing from the posted list, and groups missing from it when the current user is allowed to manage that group. Never call it with a user read without its collections.
 
+#### Breaking changes: login
+Login no longer accepts a temporary password stored in clear text. `IAuthenticableEntityRepository<T>.GetEntityWithTemporaryPassword` was removed, together with the protected `BaseAuthenticator.GetEntityWithTemporaryPassword` hook; `LoginAsync` now hashes the submitted password and compares it with the stored value. A user flagged `PasswordMustBeResetAfterLogin` still logs in with the `UserPasswordSetup` role, but only with a password stored in its hashed form.
+
+A host that still has rows with a clear-text `Password` must hash them before upgrading, otherwise those users can no longer log in. The stored value is the HMAC-SHA256 of the password, keyed with `SecurityConfiguration.PackageName`, written as uppercase hexadecimal (see `PasswordGenerator.EncodePassword`). With PostgreSQL and the `pgcrypto` extension:
+```sql
+UPDATE "Users"
+SET "Password" = upper(encode(hmac("Password", '<PackageName>', 'sha256'), 'hex'))
+WHERE "Password" <> '' AND "Password" !~ '^[0-9A-Fa-f]{64}$';
+```
+The filter only selects non-empty values that are not already a 64-character hexadecimal hash, inactive users included, so values hashed by the library are never hashed twice and the statement is safe to run again. Adapt the table and column names to your mapping and count the rows the same filter selects first. `hmac` converts text with the database encoding, so the result matches the library only on a UTF8 database.
+
+`EnsureAdminIsCreated` now creates the `admin` account with `PasswordMustBeResetAfterLogin` set to `true`, so it must change its password at its first login. An existing `admin` account is left untouched; a host should check that the `admin` accounts it seeded through its own migrations no longer use their original password.
+
 #### Breaking changes: group management
 `Management.BaseGroupManagementController` (`GroupManagement`) now lets the host decide who may manage a group, change its permissions and change its membership.
 
@@ -219,12 +232,16 @@ Last, you need set the app to use the authentication from the `Configure` functi
 app.UseAuthentication();
 ```
 ##### Admin user
-You can also set Startup.cs to make it create the admin user when it does not exist.  This is a way to do it from the `ConfigureServices` function :
+You can also make the host create the `admin` user when it does not exist. `InjectSecurityServices` registers `IAdministratorUserGenerator` as a scoped service: resolve it from a scope once the migrations are applied (for example after `app.Build()`):
 ```cs
-var service = services.BuildServiceProvider()
-	.GetService<AuthenticationService>();
-service.EnsureAdminIsCreated();
+using (var scope = app.Services.CreateScope())
+{
+	scope.ServiceProvider
+		.GetRequiredService<IAdministratorUserGenerator>()
+		.EnsureAdminIsCreated();
+}
 ```
+The account is created with `PasswordMustBeResetAfterLogin = true`: it must change its password at its first login.
 
 ##### Make all controllers ask for authorization by default
 It is a good idea to make all controllers ask for authentication by default.  You can use this function to do it :
