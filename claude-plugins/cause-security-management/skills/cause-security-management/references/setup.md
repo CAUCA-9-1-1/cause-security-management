@@ -124,9 +124,9 @@ app.UseAuthorization();
   MVC does not turn `[Authorize]` attributes into filters, so this global `RegularUser` filter always
   runs and is combined (AND) with each endpoint's own requirement: a Keycloak Administrator, or a
   token carrying only a temporary role (the MFA `validationCode` and `PasswordSetup` endpoints), is
-  refused. This comes from reading the ASP.NET Core 10 source, not from a test; existing applications
-  that use it (`commprovider`, `gestiondaa`, with their own variant of the filter) should be checked by an integration
-  test before they are changed.
+  refused. This comes from reading the ASP.NET Core 10 source, not from a test. Hosts that use it, or that
+  copied their own authenticated-only global filter, should replace it with a `FallbackPolicy` and
+  check their endpoints with an integration test before and after the change.
 
 ## `InjectSecurityServices<TUser>` options
 

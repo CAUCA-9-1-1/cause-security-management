@@ -12,8 +12,8 @@ namespace Cause.SecurityManagement.Controllers.Management;
 /// </summary>
 /// <typeparam name="TUserListItem">
 /// The row shape the host exposes. Generic rather than fixed to <see cref="UserListItem"/> because the
-/// per-site columns differ far more for users than for groups — fire safety departments in one
-/// application, cities and alert flags in another — so each host derives its own row type and builds
+/// per-site columns differ far more for users than for groups — each application adds its own
+/// organisational, territorial or functional columns — so each host derives its own row type and builds
 /// its EDM on that concrete type.
 /// </typeparam>
 /// <remarks>

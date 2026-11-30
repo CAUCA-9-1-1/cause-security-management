@@ -48,8 +48,8 @@ no Administrator principals, so `[UserWithPermission]` is equivalent and states 
 The generated policy is `FallbackPolicy` + `PermissionRequirement`. A decorated endpoint is therefore
 always at least as strict as an undecorated one.
 
-- Under a `RegularUser` fallback (`AddAuthorizationForRegularUser`, or the hand-built fallback of
-  `customer-portal` and `mass-alert`), an Administrator is denied **even by**
+- Under a `RegularUser` fallback (`AddAuthorizationForRegularUser`, or a `RegularUser` fallback the
+  host builds by hand), an Administrator is denied **even by**
   `[AdministratorOrUserWithPermission]`. Administrators pass only where the fallback admits them, as
   in `AddAuthorizationForRegularUserKeycloakAndApiCertificate`.
 - The fallback's authentication schemes are inherited; schemes set only on `DefaultPolicy` are not.
@@ -61,7 +61,7 @@ always at least as strict as an undecorated one.
 
 - **AND, never OR.** Two attributes on one action, or one on the controller and one on the action,
   require both tags. Mixing the two attribute types denies Administrators. For "tag A or tag B", write
-  a custom `IAuthorizationRequirement` (as `customer-portal` does for its intervention-file policies).
+  a custom `IAuthorizationRequirement` in the host.
 - **`[AllowAnonymous]` switches the gate off**, including when inherited from a base controller.
 - **Tags compare ordinally, case-sensitively.** `"caneditbuilding"` does not match `CanEditBuilding`
   and silently denies everyone. Use constants.

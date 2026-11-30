@@ -100,9 +100,9 @@ extension registers: naming one in `[Authorize(Policy = ...)]` throws at request
   also overwrites a `DefaultPolicy` the host set). A bare `[Authorize]` is therefore redundant: remove
   it. `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or `Policy` is bare too; its schemes are
   added to the fallback's. Without a `FallbackPolicy`, ASP.NET's default (any authenticated user) stays.
-- `customer-portal` and `mass-alert` build their `FallbackPolicy` by hand with `AddAuthorizationCore`.
-  That is valid; keep the authentication schemes on the `FallbackPolicy` (not only on
-  `DefaultPolicy`), because the permission gate inherits only the fallback.
+- A host may build its `FallbackPolicy` by hand with `AddAuthorizationCore`. That is valid; keep the
+  authentication schemes on the `FallbackPolicy` (not only on `DefaultPolicy`), because the permission
+  gate inherits only the fallback.
 
 ### Endpoint attributes (`Core`)
 
@@ -131,7 +131,7 @@ source, not tested: confirm with an integration test before changing an applicat
     (`"CertificateScheme"`), which no library extension registers (`AddExternalCertificateAuthentication`
     defaults to `"CertificateAuthentication"`), and `SecurityManagementOptions.AuthenticationScheme`
     (`"Bearer"` by default), which only `AddSimpleTokenAuthentication` registers. Register handlers under
-    both names, or define your own policies as `ali-voip` does.
+    both names, or define your own policies in the host.
   - `MultipleSchemeRequireUserAttribute` is an action filter that returns 401 without a `sid` claim and
     ignores `[AllowAnonymous]`.
 

@@ -20,9 +20,9 @@ permissions for a management screen.
 
 Both raise a question the existing endpoints did not. They are addressed at a
 specific user, and consuming applications restrict which users a caller may see on
-rules the library does not model: customer-portal scopes by fire safety department,
-mass-alert by city, SURVI-Mobile by department group. None of that data exists in
-the security schema.
+rules the library does not model: each host scopes users by its own rules
+(organisational unit, territory, team…). None of that data exists in the security
+schema.
 
 The permission gate recorded in
 [2026-08-11-permission-based-authorization-gate.md](2026-08-11-permission-based-authorization-gate.md)
@@ -74,8 +74,8 @@ controllers exist to remove. It also invites a host to override and drop the
 Option D was rejected as speculative generality. Three consuming applications scope
 users three different ways, and none of the three has a shape the library can name
 today. A `Task<bool>` on the controller is the whole contract that is actually
-shared; the host is free to back it with a reader of its own, and customer-portal
-does exactly that with `IUserVisibilityReader`.
+shared; the host is free to back it with a reader of its own, as at least one host
+does with an `IUserVisibilityReader`.
 
 ### Where The Two Gates Meet
 

@@ -25,7 +25,8 @@ and passes the request `CancellationToken` down to EF Core.
    skips its hooks. On Wolverine, the group hooks come from a host-registered
    `IGroupManagementAuthorizer` (see [wolverine.md](wolverine.md)).
 
-`customer-portal` is the reference: it registers its own `IUserVisibilityReader` for these checks.
+A host can back these checks with a scope reader of its own (for example an `IUserVisibilityReader`
+registered in the host) that answers from the host's own data.
 
 `SecurityConfiguration.RequiredPermissionForAllGroupsAccess` is read by `IUserGroupPermissionService`
 (used by `UserManagementService.UpdateUserGroup`); an empty value grants all-groups access to nobody.

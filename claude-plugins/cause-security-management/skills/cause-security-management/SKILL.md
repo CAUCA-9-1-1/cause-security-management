@@ -31,9 +31,9 @@ The repository README is partly stale. Where it disagrees with this skill, the s
 example `InjectSecurityServices` takes one type argument, the default access token lasts 60 minutes
 and the refresh token 540, and `AllowRefreshWithExpiredToken` no longer exists.
 
-Reference implementations: `customer-portal` (`webapi/Cause.CustomerPortal.WebApi/Extensions/DependencyInjectionExtensions.cs`,
-`RegisterSecurity`) and `mass-alert` (`webapi/Cauca.MassAlert.WebApi/Startup.cs`, `ConfigureSecurity`).
-Both combine `AddTokenAuthentication`, a hand-built `FallbackPolicy` and `AddPermissionBasedAuthorization`.
+A typical host combines `AddTokenAuthentication`, a `FallbackPolicy` built by hand with
+`AddAuthorizationCore` and `AddPermissionBasedAuthorization`, all registered from one security
+extension method called at startup.
 
 ## Where to read next
 
