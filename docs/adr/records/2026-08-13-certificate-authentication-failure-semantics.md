@@ -179,4 +179,9 @@ and the folder already collects every auth exception in one place.
       pipeline, plus the `Error` log assertion.
 - [x] Task 5: Build with no warnings, run the full unit and integration suites,
       and flip this ADR to `accepted`.
-</content>
+
+## Amendments
+
+### Amendment: API key duplicates follow the same shape (2026-11-30)
+
+The latent bug noted under Consequences is closed. `ExternalSystemRepository.GetByApiKey` rejects a blank key, loads every active `Token`-type match and throws `DuplicateApiKeyException`, carrying the external system ids but never the key, when more than one matches. `ExternalSystemAuthenticationService.Login` logs it at `Error` with a structured `{ExternalSystemIds}` field and rethrows, so `Logon` (MVC and Wolverine) answers 500, as for a duplicate certificate subject. Both sibling lookups now handle this fault the same way.

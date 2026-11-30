@@ -138,7 +138,7 @@ Access tokens, refresh tokens and validation codes are no longer written to logs
 
 #### Breaking changes: external system login
 - A blank (null, empty or whitespace) API key is rejected before any lookup, and `POST api/ExternalSystemAuthentication/Logon` (MVC and Wolverine) answers 401, like for an unknown key.
-- When several active token-bound external systems share the same API key, the login is refused with 401 and a warning naming the external system ids (never the key) is logged. `IExternalSystemRepository.GetByApiKey` now throws `DuplicateApiKeyException` in that case, and the `ExternalSystemAuthenticationService` constructor accepts an optional `ILogger`. Hosts should make API keys unique.
+- When several active token-bound external systems share the same API key, the login fails with 500 instead of authenticating one of them, like a certificate subject shared by several systems. `IExternalSystemRepository.GetByApiKey` throws `DuplicateApiKeyException`; `ExternalSystemAuthenticationService.Login` logs it at error level with the external system ids (never the key) and rethrows it, and the `ExternalSystemAuthenticationService` constructor accepts an optional `ILogger`. Hosts alerting on 5xx will see this configuration fault; give each system its own key or deactivate the duplicates.
 - Refreshing the token of an external system that no longer exists or is inactive answers 401 with the `Token-Invalid` header instead of a server error. `RefreshAccessTokenAsync` throws `InvalidTokenUserException` for it.
 
 #### Breaking changes: password change

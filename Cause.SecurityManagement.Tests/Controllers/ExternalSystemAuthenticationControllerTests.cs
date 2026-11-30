@@ -4,6 +4,7 @@ using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -101,6 +102,17 @@ public class ExternalSystemAuthenticationControllerTests
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers["Authorization"] = value;
+    }
+
+    [Test]
+    public void SeveralSystemsSharingTheApiKey_WhenLogonForExternalSystem_ShouldLetTheExceptionSurfaceAsAServerError()
+    {
+        externalSystemAuthenticationService.Login(Arg.Any<string>())
+            .Throws(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
+
+        var act = () => controller.Logon(externalSystemLoginInformations);
+
+        act.Should().Throw<DuplicateApiKeyException>();
     }
 
     [Test]

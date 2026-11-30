@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Wolverine.ExternalSystem;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -42,6 +43,16 @@ public class ExternalSystemLogonEndpointTests
         var result = ExternalSystemLogonEndpoint.Handle(new ExternalSystemLoginInformations { Apikey = "bad" }, svc);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+    }
+
+    [Test]
+    public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldLetTheExceptionSurfaceAsAServerError()
+    {
+        svc.Login(Arg.Any<string>()).Throws(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
+
+        var act = () => ExternalSystemLogonEndpoint.Handle(new ExternalSystemLoginInformations { Apikey = "shared" }, svc);
+
+        act.Should().Throw<DuplicateApiKeyException>();
     }
 }
 

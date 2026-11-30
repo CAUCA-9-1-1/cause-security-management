@@ -17,6 +17,8 @@ public class ExternalSystemAuthenticationController(
     [ProducesResponseType<LoginResult>(StatusCodes.Status200OK)]
     [SwaggerResponse(StatusCodes.Status200OK, "The login result with tokens", typeof(LoginResult))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
+    [SwaggerResponse(StatusCodes.Status500InternalServerError, "The API key is shared by several active external systems")]
     [SwaggerOperation(Summary = "Authenticates an external system using an API key")]
     public ActionResult<LoginResult> Logon([FromBody] ExternalSystemLoginInformations login)
     {

@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Integration.Tests.Authentication;
@@ -40,6 +41,22 @@ public class ExternalSystemLoginTests : IntegrationTestBase
 
         token.Should().BeNull();
         system.Should().BeNull();
+    }
+
+    [Test]
+    public void TwoActiveSystemsSharingTheApiKey_WhenLoggingIn_ThrowsAndStoresNoToken()
+    {
+        var sharedApiKey = Guid.NewGuid().ToString();
+        var first = NewSystem().WithApiKey(sharedApiKey).Build();
+        var second = NewSystem().WithApiKey(sharedApiKey).Build();
+
+        var act = () => _authService.Login(sharedApiKey);
+
+        act.Should().Throw<DuplicateApiKeyException>()
+            .Which.ExternalSystemIds.Should().BeEquivalentTo([first.Id, second.Id]);
+        Context.ExternalSystemTokens
+            .Where(token => token.IdExternalSystem == first.Id || token.IdExternalSystem == second.Id)
+            .Should().BeEmpty();
     }
 
     [Test]
@@ -106,19 +123,6 @@ public class ExternalSystemLoginTests : IntegrationTestBase
         NewSystem().WithApiKey("").Build();
 
         var (token, system) = _authService.Login(blankApiKey!);
-
-        token.Should().BeNull();
-        system.Should().BeNull();
-    }
-
-    [Test]
-    public void TwoActiveSystemsSharingTheApiKey_WhenLoggingIn_ReturnsNullTuple()
-    {
-        var sharedApiKey = Guid.NewGuid().ToString();
-        NewSystem().WithApiKey(sharedApiKey).Build();
-        NewSystem().WithApiKey(sharedApiKey).Build();
-
-        var (token, system) = _authService.Login(sharedApiKey);
 
         token.Should().BeNull();
         system.Should().BeNull();

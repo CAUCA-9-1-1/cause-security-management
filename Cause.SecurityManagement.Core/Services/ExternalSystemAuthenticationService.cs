@@ -60,8 +60,10 @@ namespace Cause.SecurityManagement.Core.Services
             }
             catch (DuplicateApiKeyException exception)
             {
-                logger.LogWarning("Several active external systems share the same API key. Login refused. External system ids: {ExternalSystemIds}.", string.Join(", ", exception.ExternalSystemIds));
-                return null;
+                logger.LogError(exception,
+                    "Multiple active token-bound external systems share the same API key: {ExternalSystemIds}. Give each system its own key or deactivate the duplicates.",
+                    string.Join(", ", exception.ExternalSystemIds));
+                throw;
             }
         }
 

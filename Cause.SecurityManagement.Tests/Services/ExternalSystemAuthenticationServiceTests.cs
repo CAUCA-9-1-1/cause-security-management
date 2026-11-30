@@ -84,22 +84,25 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldNotBeSuccessfulAndLogTheSystemIdsWithoutTheKey()
+        public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldRethrowAndLogAnErrorNamingTheSystemIdsWithoutTheKey()
         {
             var sharedApiKey = "shared-api-key-that-must-stay-private";
             var firstSystemId = Guid.NewGuid();
             var secondSystemId = Guid.NewGuid();
+            var duplicate = new DuplicateApiKeyException([firstSystemId, secondSystemId]);
             var logger = new CapturingLogger<ExternalSystemAuthenticationService>();
             var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, logger);
-            repository.GetByApiKey(sharedApiKey).Throws(new DuplicateApiKeyException([firstSystemId, secondSystemId]));
+            repository.GetByApiKey(sharedApiKey).Throws(duplicate);
 
-            var (token, system) = serviceWithLogger.Login(sharedApiKey);
+            var act = () => serviceWithLogger.Login(sharedApiKey);
 
-            token.Should().BeNull();
-            system.Should().BeNull();
+            act.Should().Throw<DuplicateApiKeyException>().Which.Should().BeSameAs(duplicate);
             repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
-            logger.WarningText.Should().Contain(firstSystemId.ToString()).And.Contain(secondSystemId.ToString());
-            logger.WarningText.Should().NotContain(sharedApiKey);
+            logger.Errors.Should().ContainSingle().Which.Exception.Should().BeSameAs(duplicate);
+            logger.Errors[0].Message.Should().Contain(firstSystemId.ToString()).And.Contain(secondSystemId.ToString());
+            logger.Errors[0].Message.Should().NotContain(sharedApiKey);
+            logger.Errors[0].Fields.Should().ContainKey("ExternalSystemIds")
+                .WhoseValue.ToString().Should().Contain(firstSystemId.ToString()).And.Contain(secondSystemId.ToString());
         }
 
         [Test]
@@ -118,9 +121,7 @@ namespace Cause.SecurityManagement.Tests.Services
 
         private sealed class CapturingLogger<T> : ILogger<T>
         {
-            private readonly List<string> warnings = [];
-
-            public string WarningText => string.Join(Environment.NewLine, warnings);
+            public List<CapturedLogEntry> Errors { get; } = [];
 
             public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
 
@@ -128,9 +129,20 @@ namespace Cause.SecurityManagement.Tests.Services
 
             public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
             {
-                if (logLevel == LogLevel.Warning)
-                    warnings.Add(formatter(state, exception));
+                if (logLevel != LogLevel.Error)
+                    return;
+
+                var fields = new Dictionary<string, object>();
+                if (state is IEnumerable<KeyValuePair<string, object>> structuredState)
+                {
+                    foreach (var (key, value) in structuredState)
+                        fields[key] = value;
+                }
+
+                Errors.Add(new CapturedLogEntry(formatter(state, exception), exception, fields));
             }
         }
+
+        private sealed record CapturedLogEntry(string Message, Exception Exception, IReadOnlyDictionary<string, object> Fields);
     }
 }
