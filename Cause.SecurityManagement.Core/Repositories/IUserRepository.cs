@@ -2,6 +2,8 @@ using Cause.SecurityManagement.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace Cause.SecurityManagement.Core.Repositories
@@ -19,5 +21,7 @@ namespace Cause.SecurityManagement.Core.Repositories
         void Remove(TUser user);
         void Update(TUser user);
         List<EntityEntry> GetModifieEntities();
+        Task RemoveAllTokensAsync(Guid userId, CancellationToken cancellationToken = default);
+        Task<bool> ConsumeTemporaryTokenAsync(Guid userId, string accessToken, CancellationToken cancellationToken = default);
     }
 }

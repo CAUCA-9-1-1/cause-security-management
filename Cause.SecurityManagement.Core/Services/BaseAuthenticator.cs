@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
@@ -129,13 +130,32 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
         return repository.HasToken(currentUserService.GetUserId(), refreshToken);
     }
 
-    public void ChangePassword(string newPassword)
+    public virtual async Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrWhiteSpace(newPassword))
+            return false;
+
         var entity = repository.GetEntityById(currentUserService.GetUserId());
+        if (entity == null)
+            return false;
+
+        await OnPasswordChangingAsync(entity, cancellationToken).ConfigureAwait(false);
         entity.Password = new PasswordGenerator().EncodePassword(newPassword, configuration.PackageName);
         entity.PasswordMustBeResetAfterLogin = false;
         repository.SaveChanges();
+        await OnPasswordChangedAsync(entity, cancellationToken).ConfigureAwait(false);
+        return true;
     }
+
+    public void ChangePassword(string newPassword)
+    {
+        if (!ChangePasswordAsync(newPassword).GetAwaiter().GetResult())
+            throw new InvalidOperationException("The password was not changed: the new password is blank or the current user is unknown or inactive.");
+    }
+
+    protected abstract Task OnPasswordChangingAsync(TEntity entity, CancellationToken cancellationToken);
+
+    protected abstract Task OnPasswordChangedAsync(TEntity entity, CancellationToken cancellationToken);
 
     protected virtual bool CanLogIn(TEntity entity)
     {

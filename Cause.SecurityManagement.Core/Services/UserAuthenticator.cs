@@ -4,6 +4,9 @@ using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
 using Microsoft.Extensions.Options;
 using System;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 
 namespace Cause.SecurityManagement.Core.Services;
 
@@ -14,7 +17,9 @@ public class UserAuthenticator<TUser>(
     IAuthenticationMultiFactorHandler<TUser> multiFactorHandler,
     ITokenGenerator generator,
     IUserTokenGenerator userTokenGenerator,
-    IOptions<SecurityConfiguration> configuration)
+    IOptions<SecurityConfiguration> configuration,
+    IEmailForUserModificationSender emailSender = null,
+    ILogger<UserAuthenticator<TUser>> logger = null)
     : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, configuration), IUserAuthenticator
     where TUser : User, new()
 {
@@ -24,6 +29,17 @@ public class UserAuthenticator<TUser>(
     {
         var accessToken = generator.GenerateAccessToken(userId.ToString(), "temporary", SecurityRoles.UserCreation);
         return userTokenGenerator.GenerateEntityToken(userId, accessToken, "", SecurityRoles.UserCreation);
+    }
+
+    protected override Task OnPasswordChangingAsync(TUser entity, CancellationToken cancellationToken)
+    {
+        return userRepository.RemoveAllTokensAsync(entity.Id, cancellationToken);
+    }
+
+    protected override Task OnPasswordChangedAsync(TUser entity, CancellationToken cancellationToken)
+    {
+        PasswordChangeFollowUp.NotifyUser(emailSender, logger, entity);
+        return Task.CompletedTask;
     }
 
     protected override bool HasRequiredPermissionToLogIn(TUser entity)

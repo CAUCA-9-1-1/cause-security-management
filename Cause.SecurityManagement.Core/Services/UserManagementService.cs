@@ -3,8 +3,11 @@ using Cause.SecurityManagement.Models.DataTransferObjects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Cause.SecurityManagement.Core.Services
@@ -16,7 +19,8 @@ namespace Cause.SecurityManagement.Core.Services
         IUserRepository<TUser> userRepository,
         IUserGroupPermissionService userGroupPermissionService,
         IUserPermissionService userPermissionService,
-        IEmailForUserModificationSender emailSender = null)
+        IEmailForUserModificationSender emailSender = null,
+        ILogger<UserManagementService<TUser>> logger = null)
         : IUserManagementService<TUser>
         where TUser : User, new()
     {
@@ -43,9 +47,13 @@ namespace Cause.SecurityManagement.Core.Services
             else
                 userRepository.Add(user);
 
+            var passwordWasSupplied = !string.IsNullOrWhiteSpace(user.Password);
             UpdateUserGroup(user);
             UpdateUserPermission(user);
             UpdatePassword(user, true);
+
+            if (passwordWasSupplied)
+                userRepository.RemoveAllTokensAsync(user.Id).GetAwaiter().GetResult();
 
             userRepository.SaveChanges();
             if (user.IsActive)
@@ -141,6 +149,19 @@ namespace Cause.SecurityManagement.Core.Services
 
         public virtual bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null)
         {
+            return ChangePasswordAsync(userId, newPassword, userMustResetPasswordAtNextLogin, currentPassword).GetAwaiter().GetResult();
+        }
+
+        public virtual bool ChangePasswordFromRecovery(Guid userId, string newPassword)
+        {
+            return ChangePasswordFromRecoveryAsync(userId, newPassword).GetAwaiter().GetResult();
+        }
+
+        public virtual async Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(newPassword))
+                return false;
+
             var user = userRepository.Get(userId);
             if (user == null)
                 return false;
@@ -155,29 +176,30 @@ namespace Cause.SecurityManagement.Core.Services
                     return false;
             }
 
-            SaveNewPassword(user, newPassword, userMustResetPasswordAtNextLogin);
+            await SaveNewPasswordAsync(user, newPassword, userMustResetPasswordAtNextLogin, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        public virtual bool ChangePasswordFromRecovery(Guid userId, string newPassword)
+        public virtual async Task<bool> ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)
         {
+            if (string.IsNullOrWhiteSpace(newPassword))
+                return false;
+
             var user = userRepository.Get(userId);
             if (user == null)
                 return false;
 
-            SaveNewPassword(user, newPassword, false);
+            await SaveNewPasswordAsync(user, newPassword, false, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        private void SaveNewPassword(TUser user, string newPassword, bool userMustResetPasswordAtNextLogin)
+        private async Task SaveNewPasswordAsync(TUser user, string newPassword, bool userMustResetPasswordAtNextLogin, CancellationToken cancellationToken)
         {
+            await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
             user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
             user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
             userRepository.SaveChanges();
-            if (user.IsActive)
-            {
-                emailSender?.SendEmailForModifiedPassword(user.Email);
-            }
+            PasswordChangeFollowUp.NotifyUser(emailSender, logger, user);
         }
 
         public virtual bool DeactivateUser(Guid userId)

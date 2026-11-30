@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 
@@ -14,6 +16,8 @@ namespace Cause.SecurityManagement.Core.Services
         bool EmailIsAlreadyInUse(string email, Guid idUserToIgnore);
         bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null);
         bool ChangePasswordFromRecovery(Guid userId, string newPassword);
+        Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default);
+        Task<bool> ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default);
         bool DeactivateUser(Guid userId);
         List<UserGroup> GetGroups(Guid userId);
         bool AddGroup(UserGroup userGroup);

@@ -152,16 +152,26 @@ public abstract class BaseAuthenticationController(
         return result is null ? BadRequest() : Ok(result);
     }
 
-    [HttpPost, Route("PasswordSetup"), AuthorizeByRoles(SecurityRoles.User, SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery)]
+    [HttpPost, Route("PasswordSetup"), AuthorizeByRoles(SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [SwaggerOperation(
-        Summary = "Set password for user",
-        Description = "Requires one of the following roles: RegularUser, UserPasswordSetup, UserRecovery")]
+        Summary = "Sets the password of a user who must choose a new one or who is recovering the account",
+        Description = "Requires one of the following roles: UserPasswordSetup, UserRecovery. The token is single-use: it must still be stored for the caller, and it is deleted when the password is changed. A logged-in user changes the password with the user management password endpoint instead, which requires the current password unless the host disabled that validation. The new password cannot be blank. On success all of the user's refresh tokens are revoked and the user is notified by email when an email sender is registered.")]
     [SwaggerResponse(StatusCodes.Status204NoContent, "Password has been set")]
-    [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
-    public ActionResult UpdatePassword([FromBody] PasswordChangeRequest request)
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "The new password is missing or blank")]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized, the token was already used or revoked, or the user of the token is unknown or inactive")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller does not hold the UserPasswordSetup or UserRecovery role")]
+    public async Task<ActionResult> UpdatePassword([FromBody] PasswordChangeRequest request, CancellationToken cancellationToken = default)
     {
-        authenticator.ChangePassword(request.NewPassword);
-        return NoContent();
+        if (string.IsNullOrWhiteSpace(request?.NewPassword))
+            return BadRequest("The new password is required.");
+
+        if (!await HttpContext.TryConsumePresentedTemporaryTokenAsync(cancellationToken).ConfigureAwait(false))
+            return Unauthorized();
+
+        return await authenticator.ChangePasswordAsync(request.NewPassword, cancellationToken).ConfigureAwait(false) ? NoContent() : Unauthorized();
     }
 }

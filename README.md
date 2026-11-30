@@ -133,6 +133,42 @@ The filter only selects non-empty values that are not already a 64-character hex
 
 `EnsureAdminIsCreated` now creates the `admin` account with `PasswordMustBeResetAfterLogin` set to `true`, so it must change its password at its first login. An existing `admin` account is left untouched; a host should check that the `admin` accounts it seeded through its own migrations no longer use their original password.
 
+#### Breaking changes: password change
+- `POST api/Authentication/PasswordSetup` (MVC and Wolverine) now accepts only the `UserPasswordSetup` and `UserRecovery` roles: a forced change after login and account recovery. A caller holding the `RegularUser` role gets 403. A logged-in user changes the password with `POST password` of `BaseUserManagementController` (`api/users/password` by default), which requires the current password unless the host disabled that validation.
+- Temporary tokens are single-use and consumed atomically. `PasswordSetup`, and the `UserRecovery` path of `POST password`, delete the `UserTokens` row of the caller (user id, `AccessToken` equal to the presented `Authorization: Bearer` token, role `UserPasswordSetup` or `UserRecovery`) with a single `DELETE`, and answer 401 unless exactly one row was deleted. Two concurrent calls with the same token therefore cannot both succeed, and a replay fails. The token is consumed before the password change runs: if the change then fails (for example the user is inactive), the caller must obtain a new token. The check is done by `IPasswordSetupTokenValidator`, registered by `InjectSecurityServices<TUser>`.
+- A controller or endpoint that finds no `IPasswordSetupTokenValidator` in the container skips the check and logs one warning per process (no token or user data). A host whose `PasswordSetup` serves a non-`User` entity, for example a `BaseAuthenticationController` subclass with its own `BaseAuthenticator<MyEntity, MyEntityToken>`, must register its own `IPasswordSetupTokenValidator`; the library cannot check tokens it does not store.
+- A null, empty or whitespace new password is rejected with 400 on `PasswordSetup` and on `POST password`, before any service is called, and so is a missing body on `POST password`. `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and their async variants return `false` for a blank password, and `BaseAuthenticator.ChangePasswordAsync` returns `false`, without writing anything. `PasswordSetup` answers 401 instead of 500 when the user of the token is unknown or inactive.
+- After a password change (`PasswordSetup`, `POST password`, the recovery path) all of the user's refresh tokens, for every `Issuer`, are removed before the new password is saved, so a failing revocation leaves the password unchanged. Sessions end when their current access token expires: refreshing no longer works, including for the caller. An administrator who supplies a new non-blank password through `UserManagementService<TUser>.UpdateUser` also revokes the user's tokens. Login keeps its own issuer-scoped cleanup.
+- When a password change succeeds, `IEmailForUserModificationSender.SendEmailForModifiedPassword` is called once if a sender is registered and the user is active. A sender that throws is logged at error level, with the user id in the message and the sender's exception as logged, and the password change is kept.
+- Sync-over-async: `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and `UpdateUser`, the legacy `IEntityAuthenticator.ChangePassword(string)` and the `POST password` action block on the asynchronous token revocation. The async variants exist and are preferred.
+
+Interface and signature changes:
+- `IEntityAuthenticator` has a new `Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)`, implemented by `BaseAuthenticator<TEntity, TEntityToken>`. `void ChangePassword(string)` stays; it now throws `InvalidOperationException` when the password is blank or the user is unknown or inactive. A class that implements `IEntityAuthenticator` without deriving from `BaseAuthenticator` must add the member.
+- `IUserManagementService<TUser>` has two new members, `ChangePasswordAsync(Guid, string, bool, string, CancellationToken)` and `ChangePasswordFromRecoveryAsync(Guid, string, CancellationToken)`. The `POST password` action of `BaseUserManagementController` now calls these, so an override of the synchronous `ChangePassword` or `ChangePasswordFromRecovery` on a custom service is no longer called by the controller: override the async variants. The action itself stays synchronous (`public virtual ActionResult ChangePassword(UserPassword)`), so subclasses that override it still compile.
+- `IUserRepository<TUser>` has two new members, `RemoveAllTokensAsync(Guid, CancellationToken)` and `ConsumeTemporaryTokenAsync(Guid, string, CancellationToken)`, implemented by `UserRepository<TUser>`. A custom implementation of the interface must add them.
+- `BaseAuthenticationController.UpdatePassword` now returns `Task<ActionResult>` and takes an optional `CancellationToken`. The Wolverine `SetPasswordEndpoint.Handle` became `HandleAsync`.
+- The new members take a `CancellationToken` that reaches the token deletion and the token lookup. `IAuthenticableEntityRepository<T>.SaveChanges` is still synchronous, so the password write itself is not cancellable.
+
+`BaseAuthenticator` has two new abstract hooks, which a host authenticator deriving from it must now implement, like `CanDeactivateUser` for `BaseUserManagementController`. Never implement them as no-ops without deciding what the entity needs:
+- `protected abstract Task OnPasswordChangingAsync(TEntity entity, CancellationToken cancellationToken)` runs before the new password is saved: revoke the sessions of the entity there, so a failure leaves the password unchanged.
+- `protected abstract Task OnPasswordChangedAsync(TEntity entity, CancellationToken cancellationToken)` runs after the password is saved: notify the entity there.
+
+```cs
+public class MyEntityAuthenticator(/* base dependencies, */ IMyEntityTokenStore tokens)
+    : BaseAuthenticator<MyEntity, MyEntityToken>(/* base dependencies */)
+{
+    protected override Task OnPasswordChangingAsync(MyEntity entity, CancellationToken cancellationToken)
+        => tokens.RemoveAllAsync(entity.Id, cancellationToken);
+
+    protected override Task OnPasswordChangedAsync(MyEntity entity, CancellationToken cancellationToken)
+        => Task.CompletedTask; // decided: this entity has no email to notify
+}
+```
+
+Migration notes:
+- `UserAuthenticator<TUser>` implements both hooks (all tokens removed, then the email). It and `UserManagementService<TUser>` have new optional trailing constructor parameters: `IEmailForUserModificationSender emailSender = null` and `ILogger<...> logger = null` on the authenticator, `ILogger<UserManagementService<TUser>> logger = null` on the service. Dependency injection fills them. A subclass that does not forward them still compiles but sends no email and logs nothing: add them to your constructor and pass them to `base`. Token revocation does not depend on them.
+- An override of `UserAuthenticator<TUser>.OnPasswordChangingAsync` or `OnPasswordChangedAsync` that does not call `base` skips the revocation or the email.
+
 #### Breaking changes: bare `[Authorize]`
 `InjectSecurityServices` now registers a post-configuration that sets `AuthorizationOptions.DefaultPolicy` to the host's `FallbackPolicy` whenever one exists, whether it comes from an `AddAuthorizationFor*` variant or from your own `AddAuthorization` call. A bare `[Authorize]` (no `Roles`, no `Policy`) used to accept any authenticated token; it now enforces the `FallbackPolicy`. For example, with `AddAuthorizationForRegularUser`, a token that carries only a temporary role (`UserLoginWithMultiFactor`, `UserPasswordSetup`, `UserRecovery`, `UserCreation`) or the `ExternalSystem` role gets 403 on a bare `[Authorize]` endpoint. A host that sets no `FallbackPolicy` keeps ASP.NET's default. A `DefaultPolicy` the host sets explicitly is replaced: put its requirements on the `FallbackPolicy` or on a named policy. `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or `Policy` also counts as bare: it takes the `FallbackPolicy` requirements and its schemes are added to the fallback's, so give such an endpoint an explicit role or policy. Endpoints that name a role or a policy, and `[AllowAnonymous]`, are not affected.
 
@@ -771,7 +807,7 @@ All routes mirror the ones provided by `Cause.SecurityManagement` so existing cl
 | `POST` | `/api/Authentication/State` | — | Check if refresh token is still valid |
 | `POST` | `/api/Authentication/RecoverAccount` | Anonymous | Initiate account recovery |
 | `POST` | `/api/Authentication/RecoverAccountValidation` | Anonymous | Validate recovery code |
-| `POST` | `/api/Authentication/PasswordSetup` | `RegularUser / UserPasswordSetup / UserRecovery` | Set password |
+| `POST` | `/api/Authentication/PasswordSetup` | `UserPasswordSetup / UserRecovery` | Set password (forced change or account recovery; single-use token; `400` when blank, `401` when the token was already used, `403` for `RegularUser`) |
 | `GET`  | `/api/Authentication/Permissions` | `RegularUser / Administrator` | Get current user permissions |
 | `GET`  | `/api/Authentication/VersionValidator/{v}/Latest` | Anonymous | Check if version is latest |
 | `GET`  | `/api/Authentication/VersionValidator/{v}` | Anonymous | Check if version is valid |

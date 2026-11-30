@@ -2,6 +2,7 @@ using Cause.SecurityManagement.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Services;
 using Microsoft.EntityFrameworkCore;
@@ -119,6 +120,26 @@ namespace Cause.SecurityManagement.Core.Repositories
         public List<EntityEntry> GetModifieEntities()
         {
             return context.GetModifieObjects();
+        }
+
+        public async Task RemoveAllTokensAsync(Guid userId, CancellationToken cancellationToken = default)
+        {
+            await context.UserTokens
+                .Where(userToken => userToken.IdUser == userId)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<bool> ConsumeTemporaryTokenAsync(Guid userId, string accessToken, CancellationToken cancellationToken = default)
+        {
+            string[] consumableRoles = [SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery];
+            var deletedRows = await context.UserTokens
+                .Where(userToken => userToken.IdUser == userId
+                                    && userToken.AccessToken == accessToken
+                                    && consumableRoles.Contains(userToken.Role))
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return deletedRows == 1;
         }
 
         public async Task RemoveExistingTokenAsync(Guid entityId, string issuer)

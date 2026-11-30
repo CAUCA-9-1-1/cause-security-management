@@ -2,12 +2,14 @@
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
 using AwesomeAssertions;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using NUnit.Framework;
@@ -28,6 +30,7 @@ public class AuthenticationControllerTests
     private IMobileVersionValidator mobileVersionValidator;
     private ILogger<AuthenticationController> logger;
     private AuthenticationController controller;
+    private IPasswordSetupTokenValidator passwordSetupTokenValidator;
 
     private readonly LoginInformations loginInformations = new()
     {
@@ -43,11 +46,16 @@ public class AuthenticationControllerTests
         userTokenRefresher = Substitute.For<IUserTokenRefresher>();
         mobileVersionValidator = Substitute.For<IMobileVersionValidator>();
         logger = Substitute.For<ILogger<AuthenticationController>>();
+        passwordSetupTokenValidator = Substitute.For<IPasswordSetupTokenValidator>();
+        passwordSetupTokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(true);
         controller = new AuthenticationController(currentUserService, userAuthenticator, userTokenRefresher, mobileVersionValidator, logger)
         {
             ControllerContext = new ControllerContext
             {
-                HttpContext = new DefaultHttpContext()
+                HttpContext = new DefaultHttpContext
+                {
+                    RequestServices = new ServiceCollection().AddSingleton(passwordSetupTokenValidator).BuildServiceProvider()
+                }
             }
         };
     }
@@ -189,17 +197,61 @@ public class AuthenticationControllerTests
     }
 
     [Test]
-    public void SomeUser_WhenChangingTemporaryPassword_ShouldUpdateIt()
+    public async Task SomeUser_WhenChangingTemporaryPassword_ShouldUpdateIt()
     {
         var somePassword = "aPassword";
         var someUserId = Guid.NewGuid();
         var someRequest = new PasswordChangeRequest { NewPassword = somePassword };
         currentUserService.GetUserId().Returns(someUserId);
+        userAuthenticator.ChangePasswordAsync(Arg.Is(somePassword), Arg.Any<CancellationToken>()).Returns(true);
 
-        var result = controller.UpdatePassword(someRequest);
+        var result = await controller.UpdatePassword(someRequest);
 
-        userAuthenticator.Received(1).ChangePassword(Arg.Is(somePassword));
+        await userAuthenticator.Received(1).ChangePasswordAsync(Arg.Is(somePassword), Arg.Any<CancellationToken>());
         result.Should().BeOfType<NoContentResult>();
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    public async Task BlankPassword_WhenChangingTemporaryPassword_ShouldReturnBadRequestWithoutChangingIt(string blankPassword)
+    {
+        var someRequest = new PasswordChangeRequest { NewPassword = blankPassword };
+
+        var result = await controller.UpdatePassword(someRequest);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        await userAuthenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task MissingRequestBody_WhenChangingTemporaryPassword_ShouldReturnBadRequest()
+    {
+        var result = await controller.UpdatePassword(null);
+
+        result.Should().BeOfType<BadRequestObjectResult>();
+        await userAuthenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task TokenNoLongerStored_WhenChangingTemporaryPassword_ShouldReturnUnauthorizedWithoutChangingIt()
+    {
+        passwordSetupTokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "aPassword" });
+
+        result.Should().BeOfType<UnauthorizedResult>();
+        await userAuthenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task UnknownOrInactiveUser_WhenChangingTemporaryPassword_ShouldReturnUnauthorized()
+    {
+        userAuthenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "aPassword" });
+
+        result.Should().BeOfType<UnauthorizedResult>();
     }
 
     [Test]

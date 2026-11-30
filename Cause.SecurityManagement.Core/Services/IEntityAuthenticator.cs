@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
@@ -16,4 +17,5 @@ public interface IEntityAuthenticator
     Task RecoverAccountAsync(string usernameOrEmail);
     Task<LoginResult> ValidateAccountRecoveryAsync(string usernameOrEmail, string validationCode);
     void ChangePassword(string newPassword);
+    Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default);
 }

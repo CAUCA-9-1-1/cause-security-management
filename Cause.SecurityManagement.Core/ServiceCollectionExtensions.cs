@@ -65,6 +65,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IScopedDbContextProvider<TUser>, ScopedDbContextProvider<TUser>>();
         services.AddScoped<ICertificateValidator, CertificateValidator>();
         services.AddScoped<IUserTokenGenerator, UserTokenGenerator<TUser>>();
+        services.AddScoped<IPasswordSetupTokenValidator, PasswordSetupTokenValidator<TUser>>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<AuthorizationOptions>, DefaultPolicyFollowsFallbackPolicy>());
         return services;
     }
