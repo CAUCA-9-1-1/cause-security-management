@@ -88,6 +88,68 @@ public class PasswordChangeFlowTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task UserWithTwoSessions_WhenChangingOwnPasswordWithCurrentAccessToken_KeepsOnlyTheCurrentSession()
+    {
+        var builder = NewUser().WithPassword("OldPass1!");
+        var user = builder.Build();
+        AddToken(user.Id, "current-session", TestConfiguration.Issuer, SecurityRoles.User);
+        AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
+        CurrentUserService.UserId = user.Id;
+
+        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, "access-current-session");
+
+        changed.Should().BeTrue();
+        _authenticator.IsLoggedIn("current-session").Should().BeTrue();
+        _authenticator.IsLoggedIn("other-session").Should().BeFalse();
+    }
+
+    [Test]
+    public async Task UserWithTwoSessions_WhenChangingOwnPasswordWithoutAccessToken_RevokesEverySession()
+    {
+        var builder = NewUser().WithPassword("OldPass1!");
+        var user = builder.Build();
+        AddToken(user.Id, "current-session", TestConfiguration.Issuer, SecurityRoles.User);
+        AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
+        CurrentUserService.UserId = user.Id;
+
+        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, null);
+
+        changed.Should().BeTrue();
+        _authenticator.IsLoggedIn("current-session").Should().BeFalse();
+        _authenticator.IsLoggedIn("other-session").Should().BeFalse();
+    }
+
+    [Test]
+    public async Task UserWithTwoSessions_WhenChangingPasswordFromRecovery_RevokesEverySession()
+    {
+        var user = NewUser().Build();
+        AddToken(user.Id, "current-session", TestConfiguration.Issuer, SecurityRoles.User);
+        AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
+        CurrentUserService.UserId = user.Id;
+
+        var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "NewPass1!");
+
+        changed.Should().BeTrue();
+        _authenticator.IsLoggedIn("current-session").Should().BeFalse();
+        _authenticator.IsLoggedIn("other-session").Should().BeFalse();
+    }
+
+    [Test]
+    public async Task TokensOfAnotherUser_WhenChangingOwnPasswordKeepingASession_AreKept()
+    {
+        var builder = NewUser().WithPassword("OldPass1!");
+        var user = builder.Build();
+        var otherUser = NewUser().Build();
+        AddToken(user.Id, "current-session", TestConfiguration.Issuer, SecurityRoles.User);
+        AddToken(otherUser.Id, "refresh-of-the-other-user", TestConfiguration.Issuer, SecurityRoles.User);
+
+        await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, "access-current-session");
+
+        CurrentUserService.UserId = otherUser.Id;
+        _authenticator.IsLoggedIn("refresh-of-the-other-user").Should().BeTrue();
+    }
+
+    [Test]
     public async Task TokensOfAnotherUser_WhenChangingPassword_AreKept()
     {
         var user = NewUser().Build();

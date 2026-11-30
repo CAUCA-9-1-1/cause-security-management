@@ -22,6 +22,10 @@ namespace Cause.SecurityManagement.Core.Repositories
         void Update(TUser user);
         List<EntityEntry> GetModifieEntities();
         Task RemoveAllTokensAsync(Guid userId, CancellationToken cancellationToken = default);
+        Task RemoveAllTokensExceptAsync(Guid userId, string keptAccessToken, CancellationToken cancellationToken = default)
+        {
+            return RemoveAllTokensAsync(userId, cancellationToken);
+        }
         Task<bool> ConsumeTemporaryTokenAsync(Guid userId, string accessToken, CancellationToken cancellationToken = default);
     }
 }

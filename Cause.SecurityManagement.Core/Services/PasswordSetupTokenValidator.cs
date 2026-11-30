@@ -14,26 +14,14 @@ public class PasswordSetupTokenValidator<TUser>(
     ICurrentUserService currentUserService) : IPasswordSetupTokenValidator
     where TUser : User, new()
 {
-    private const string BearerPrefix = "Bearer ";
-
     public async Task<bool> TryConsumePresentedTokenAsync(HttpContext httpContext, CancellationToken cancellationToken = default)
     {
-        var accessToken = ReadBearerToken(httpContext);
+        var accessToken = httpContext.ReadBearerToken();
         var userId = currentUserService.GetUserId();
         if (accessToken == null || userId == Guid.Empty)
             return false;
 
         return await userRepository.ConsumeTemporaryTokenAsync(userId, accessToken, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static string ReadBearerToken(HttpContext httpContext)
-    {
-        var header = httpContext.Request.Headers.Authorization.ToString();
-        if (!header.StartsWith(BearerPrefix, StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        var token = header.Substring(BearerPrefix.Length).Trim();
-        return token.Length == 0 ? null : token;
     }
 }
 

@@ -17,6 +17,10 @@ namespace Cause.SecurityManagement.Core.Services
         bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null);
         bool ChangePasswordFromRecovery(Guid userId, string newPassword);
         Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default);
+        Task<bool> ChangeOwnPasswordAsync(Guid userId, string newPassword, string currentPassword, string currentSessionAccessToken, CancellationToken cancellationToken = default)
+        {
+            return ChangePasswordAsync(userId, newPassword, false, currentPassword, cancellationToken);
+        }
         Task<bool> ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default);
         bool DeactivateUser(Guid userId);
         List<UserGroup> GetGroups(Guid userId);

@@ -157,7 +157,17 @@ namespace Cause.SecurityManagement.Core.Services
             return ChangePasswordFromRecoveryAsync(userId, newPassword).GetAwaiter().GetResult();
         }
 
-        public virtual async Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default)
+        public virtual Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default)
+        {
+            return ChangePasswordKeepingSessionAsync(userId, newPassword, userMustResetPasswordAtNextLogin, currentPassword, null, cancellationToken);
+        }
+
+        public virtual Task<bool> ChangeOwnPasswordAsync(Guid userId, string newPassword, string currentPassword, string currentSessionAccessToken, CancellationToken cancellationToken = default)
+        {
+            return ChangePasswordKeepingSessionAsync(userId, newPassword, false, currentPassword, currentSessionAccessToken, cancellationToken);
+        }
+
+        private async Task<bool> ChangePasswordKeepingSessionAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword, string keptAccessToken, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(newPassword))
                 return false;
@@ -176,7 +186,7 @@ namespace Cause.SecurityManagement.Core.Services
                     return false;
             }
 
-            await SaveNewPasswordAsync(user, newPassword, userMustResetPasswordAtNextLogin, cancellationToken).ConfigureAwait(false);
+            await SaveNewPasswordAsync(user, newPassword, userMustResetPasswordAtNextLogin, keptAccessToken, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -189,13 +199,16 @@ namespace Cause.SecurityManagement.Core.Services
             if (user == null)
                 return false;
 
-            await SaveNewPasswordAsync(user, newPassword, false, cancellationToken).ConfigureAwait(false);
+            await SaveNewPasswordAsync(user, newPassword, false, null, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        private async Task SaveNewPasswordAsync(TUser user, string newPassword, bool userMustResetPasswordAtNextLogin, CancellationToken cancellationToken)
+        private async Task SaveNewPasswordAsync(TUser user, string newPassword, bool userMustResetPasswordAtNextLogin, string keptAccessToken, CancellationToken cancellationToken)
         {
-            await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(keptAccessToken))
+                await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
+            else
+                await userRepository.RemoveAllTokensExceptAsync(user.Id, keptAccessToken, cancellationToken).ConfigureAwait(false);
             user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
             user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
             userRepository.SaveChanges();

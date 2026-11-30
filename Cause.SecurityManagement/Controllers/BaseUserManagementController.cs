@@ -51,7 +51,7 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
     [SwaggerResponse(StatusCodes.Status404NotFound, "User not found, or current password incorrect")]
     [SwaggerOperation(
         Summary = "Changes the password of the calling user",
-        Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. The new password cannot be blank. On success the user's refresh tokens are revoked and the user is notified by email when an email sender is registered. A RegularUser must provide the current password unless the host disabled that validation; a UserRecovery caller does not, but its token is single-use.")]
+        Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. The new password cannot be blank. On success the user's refresh tokens are revoked (a RegularUser keeps the session of the presented token) and the user is notified by email when an email sender is registered. A RegularUser must provide the current password unless the host disabled that validation; a UserRecovery caller does not, but its token is single-use.")]
     public virtual ActionResult ChangePassword([FromBody]UserPassword userPassword)
     {
         if (string.IsNullOrWhiteSpace(userPassword?.Password))
@@ -74,7 +74,7 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
             && string.IsNullOrEmpty(userPassword.CurrentPassword))
             return BadRequest("Current password is required.");
 
-        return PasswordChanged(UserService.ChangePasswordAsync(userId, userPassword.Password, false, userPassword.CurrentPassword, cancellationToken).GetAwaiter().GetResult());
+        return PasswordChanged(UserService.ChangeOwnPasswordAsync(userId, userPassword.Password, userPassword.CurrentPassword, HttpContext.ReadBearerToken(), cancellationToken).GetAwaiter().GetResult());
     }
 
     [HttpPost, Route("UserNameAlreadyExist")]

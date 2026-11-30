@@ -130,6 +130,14 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ConfigureAwait(false);
         }
 
+        public async Task RemoveAllTokensExceptAsync(Guid userId, string keptAccessToken, CancellationToken cancellationToken = default)
+        {
+            await context.UserTokens
+                .Where(userToken => userToken.IdUser == userId && userToken.AccessToken != keptAccessToken)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         public async Task<bool> ConsumeTemporaryTokenAsync(Guid userId, string accessToken, CancellationToken cancellationToken = default)
         {
             string[] consumableRoles = [SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery];
