@@ -133,6 +133,11 @@ The filter only selects non-empty values that are not already a 64-character hex
 
 `EnsureAdminIsCreated` now creates the `admin` account with `PasswordMustBeResetAfterLogin` set to `true`, so it must change its password at its first login. An existing `admin` account is left untouched; a host should check that the `admin` accounts it seeded through its own migrations no longer use their original password.
 
+#### Breaking changes: bare `[Authorize]`
+`InjectSecurityServices` now registers a post-configuration that sets `AuthorizationOptions.DefaultPolicy` to the host's `FallbackPolicy` whenever one exists, whether it comes from an `AddAuthorizationFor*` variant or from your own `AddAuthorization` call. A bare `[Authorize]` (no `Roles`, no `Policy`) used to accept any authenticated token; it now enforces the `FallbackPolicy`. For example, with `AddAuthorizationForRegularUser`, a token that carries only a temporary role (`UserLoginWithMultiFactor`, `UserPasswordSetup`, `UserRecovery`, `UserCreation`) or the `ExternalSystem` role gets 403 on a bare `[Authorize]` endpoint. A host that sets no `FallbackPolicy` keeps ASP.NET's default. A `DefaultPolicy` the host sets explicitly is replaced: put its requirements on the `FallbackPolicy` or on a named policy. `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or `Policy` also counts as bare: it takes the `FallbackPolicy` requirements and its schemes are added to the fallback's, so give such an endpoint an explicit role or policy. Endpoints that name a role or a policy, and `[AllowAnonymous]`, are not affected.
+
+A bare `[Authorize]` is unnecessary with a `FallbackPolicy`: remove it and let the `FallbackPolicy` protect the endpoint. If an endpoint is meant for another kind of caller, name its role or policy explicitly, for example `[Authorize(Roles = SecurityRoles.ExternalSystem)]`.
+
 #### Breaking changes: group management
 `Management.BaseGroupManagementController` (`GroupManagement`) now lets the host decide who may manage a group, change its permissions and change its membership.
 
@@ -244,22 +249,15 @@ using (var scope = app.Services.CreateScope())
 The account is created with `PasswordMustBeResetAfterLogin = true`: it must change its password at its first login.
 
 ##### Make all controllers ask for authorization by default
-It is a good idea to make all controllers ask for authentication by default.  You can use this function to do it :
+Do not use a global `AuthorizeFilter(RequireAuthenticatedUser)`: it admits any valid token, including the temporary ones issued during login, password setup and recovery. Register one of the `AddAuthorizationFor*` variants instead (see [Authorization](#authorization)). Each one sets the `FallbackPolicy`, which ASP.NET applies to every endpoint that carries no authorization metadata, so no filter and no attribute is needed:
 ```cs
-private static void AskForAuthorizationByDefault(MvcOptions options)
-{
-	var policy = new AuthorizationPolicyBuilder()
-		.RequireAuthenticatedUser()
-		.Build();
-	options.Filters.Add(new AuthorizeFilter(policy));
-}
+services.AddAuthorizationForRegularUser();
 ```
+> Note: use `[AllowAnonymous]` on any controller or action that must stay open to anonymous callers.
 
-You can then use this function as an option when calling `AddMvc` from `ConfigureServices`.
-```cs
-services.AddMvc(options => AskForAuthorizationByDefault(options));
-```
-> Note: you can use the `AllowAnonymous` attribute on any controller's function if you want to allow anonymous usage.
+Pick the variant that matches who calls the API. An API called by external systems must use a variant that accepts `ExternalSystem` (`AddAuthorizationForRegularUserAndExternalSystem` or `AddAuthorizationForExternalSystem`); with `AddAuthorizationForRegularUser`, every undecorated endpoint rejects them with 403.
+
+`MvcOptionsExtensions.AskForAuthorizationByDefault` is kept for compatibility only. It adds a global filter requiring the `RegularUser` role to controllers without another authorization filter; prefer the `FallbackPolicy` registered by an `AddAuthorizationFor*` variant, which also covers minimal APIs and Wolverine endpoints.
 
 # Service Collection Extensions
 

@@ -1,3 +1,4 @@
+using Cause.SecurityManagement.Core.Authentication;
 using Cause.SecurityManagement.Core.Authentication.Certificate;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
@@ -7,9 +8,11 @@ using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Core.VersionManagement;
 using FluentValidation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using System;
 
 namespace Cause.SecurityManagement.Core;
@@ -62,6 +65,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IScopedDbContextProvider<TUser>, ScopedDbContextProvider<TUser>>();
         services.AddScoped<ICertificateValidator, CertificateValidator>();
         services.AddScoped<IUserTokenGenerator, UserTokenGenerator<TUser>>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<AuthorizationOptions>, DefaultPolicyFollowsFallbackPolicy>());
         return services;
     }
 
