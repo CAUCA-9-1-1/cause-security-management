@@ -109,23 +109,23 @@ public abstract class BaseAuthenticationController(
         }
         catch (InvalidTokenException exception)
         {
-            Logger.LogWarning(exception, "Could not refresh user's acess token.  Refresh token: '{tokens?.RefreshToken}'.  Access token: '{tokens?.AccessToken}'", tokens?.RefreshToken, tokens?.AccessToken);
+            Logger.LogWarning(exception, "Could not refresh user's access token. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(tokens.RefreshToken));
             HttpContext.Response.Headers.Append("Token-Invalid", "true");
         }
         catch (SecurityTokenExpiredException exception)
         {
             HttpContext.Response.Headers.Append("Refresh-Token-Expired", "true");
-            Logger.LogWarning(exception, $"Could not refresh external system's acess token - SecurityTokenExpiredException.  Refresh token: '{tokens?.RefreshToken}'.  Access token: '{tokens?.AccessToken}'");
+            Logger.LogWarning(exception, "Could not refresh user's access token - SecurityTokenExpiredException. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(tokens.RefreshToken));
         }
         catch (SecurityTokenException exception)
         {
             HttpContext.Response.Headers.Append("Token-Invalid", "true");
-            Logger.LogWarning(exception, $"Could not refresh external system's acess token - SecurityTokenException.  Refresh token: '{tokens?.RefreshToken}'.  Access token: '{tokens?.AccessToken}'");
+            Logger.LogWarning(exception, "Could not refresh user's access token - SecurityTokenException. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(tokens.RefreshToken));
         }
         catch (InvalidTokenUserException exception)
         {
             HttpContext.Response.Headers.Append("Token-Invalid", "true");
-            Logger.LogWarning(exception, $"Could not refresh external system's acess token - InvalidTokenUserException.  Refresh token: '{tokens?.RefreshToken}'.  Access token: '{tokens?.AccessToken}'");
+            Logger.LogWarning(exception, "Could not refresh user's access token - InvalidTokenUserException. User id: {UserId}. Refresh token fingerprint: {RefreshTokenFingerprint}.", exception.UserId, TokenFingerprint.Of(tokens.RefreshToken));
         }
 
         return Unauthorized();

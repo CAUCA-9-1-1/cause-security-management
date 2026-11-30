@@ -29,7 +29,7 @@ public class ExternalSystemRefreshEndpoint
         }
         catch (InvalidTokenException exception)
         {
-            logger.LogWarning(exception, "Could not refresh external system's access token. Refresh token: '{RefreshToken}'. Access token: '{AccessToken}'", body.RefreshToken, body.AccessToken);
+            logger.LogWarning(exception, "Could not refresh external system's access token. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(body.RefreshToken));
             httpContext.Response.Headers.Append("Token-Invalid", "true");
         }
         catch (SecurityTokenExpiredException)
@@ -38,7 +38,7 @@ public class ExternalSystemRefreshEndpoint
         }
         catch (SecurityTokenException exception)
         {
-            logger.LogWarning(exception, "Could not refresh external system's access token - SecurityTokenException. Refresh token: '{RefreshToken}'. Access token: '{AccessToken}'", body.RefreshToken, body.AccessToken);
+            logger.LogWarning(exception, "Could not refresh external system's access token - SecurityTokenException. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(body.RefreshToken));
             httpContext.Response.Headers.Append("Token-Invalid", "true");
         }
 

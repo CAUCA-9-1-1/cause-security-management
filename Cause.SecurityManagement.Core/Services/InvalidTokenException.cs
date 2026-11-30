@@ -2,5 +2,10 @@ using System;
 
 namespace Cause.SecurityManagement.Core.Services;
 
-public class InvalidTokenException(string token, Exception innerException) 
-    : Exception($"Token '{token} is invalid.", innerException);
+public class InvalidTokenException : Exception
+{
+    public InvalidTokenException(string token, Exception innerException)
+        : base($"Token with fingerprint '{TokenFingerprint.Of(token)}' is invalid.", innerException)
+    {
+    }
+}

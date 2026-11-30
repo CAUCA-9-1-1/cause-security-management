@@ -75,7 +75,7 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
                 Username = entity.UserName,
             };
         }
-        throw new InvalidValidationCodeException($"Validation code {validationInformation.ValidationCode} is invalid for this entity.");
+        throw new InvalidValidationCodeException("The validation code is invalid for this entity.");
     }
 
     public virtual async Task<BaseToken> GenerateRecoveryTokenAsync(Guid entityId)
