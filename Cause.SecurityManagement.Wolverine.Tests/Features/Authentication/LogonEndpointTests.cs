@@ -25,7 +25,7 @@ public class LogonEndpointTests
     [Test]
     public async Task WithoutBodyAndHeader_WhenLogon_ShouldReturnUnauthorized()
     {
-        var result = await LogonEndpoint.HandleAsync(null, null, authenticator);
+        var result = await LogonEndpoint.HandleAsync(null, null, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }
@@ -35,7 +35,7 @@ public class LogonEndpointTests
     {
         authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
 
-        var result = await LogonEndpoint.HandleAsync(null, loginInfo, authenticator);
+        var result = await LogonEndpoint.HandleAsync(null, loginInfo, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }
@@ -46,7 +46,7 @@ public class LogonEndpointTests
         var expected = new LoginResult { AccessToken = "tok" };
         authenticator.LoginAsync(loginInfo.UserName, loginInfo.Password).Returns(expected);
 
-        var result = await LogonEndpoint.HandleAsync(null, loginInfo, authenticator);
+        var result = await LogonEndpoint.HandleAsync(null, loginInfo, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>()
             .Which.Value.Should().Be(expected);
@@ -59,7 +59,7 @@ public class LogonEndpointTests
         authenticator.LoginAsync(loginInfo.UserName, loginInfo.Password).Returns(expected);
         var header = Convert.ToBase64String(Encoding.Default.GetBytes(Uri.EscapeDataString(JsonSerializer.Serialize(loginInfo))));
 
-        var result = await LogonEndpoint.HandleAsync(header, null, authenticator);
+        var result = await LogonEndpoint.HandleAsync(header, null, authenticator, ThrottledHttpContext.Create());
 
         await authenticator.Received(1).LoginAsync(loginInfo.UserName, loginInfo.Password);
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>();

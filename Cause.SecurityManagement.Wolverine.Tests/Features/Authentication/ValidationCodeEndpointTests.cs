@@ -21,7 +21,7 @@ public class SendValidationCodeEndpointTests
     [Test]
     public async Task WhenSendingCode_ShouldReturnOk()
     {
-        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator);
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok>();
         await authenticator.Received(1).SendNewCodeAsync(ValidationCodeCommunicationType.Sms);
@@ -33,7 +33,7 @@ public class SendValidationCodeEndpointTests
         authenticator.SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>())
             .ThrowsAsync(new UserValidationCodeNotFoundException());
 
-        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator);
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }

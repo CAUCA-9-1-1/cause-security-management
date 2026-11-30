@@ -56,6 +56,49 @@ namespace Cause.SecurityManagement.Tests.Repositories
             loadedUser.Permissions.Should().BeEmpty();
         }
 
+        [Test]
+        public async Task SingleMatchingActiveUser_WhenSearchingByEmail_ShouldReturnIt()
+        {
+            var user = CreateActiveUser("unique");
+            await SeedAsync(user, CreateInactiveUser("unique-inactive"));
+            await using var readContext = new TestUserContext(options);
+            var repository = new UserRepository<TestUser>(readContext);
+
+            var found = repository.GetEntityByUsername(user.Email);
+
+            found.Id.Should().Be(user.Id);
+        }
+
+        [Test]
+        public async Task UserNameOfOneUserIsEmailOfAnother_WhenSearching_ShouldReturnNoUser()
+        {
+            var firstUser = CreateActiveUser("first");
+            var secondUser = CreateActiveUser("second");
+            secondUser.UserName = firstUser.Email;
+            await SeedAsync(firstUser, secondUser);
+            await using var readContext = new TestUserContext(options);
+            var repository = new UserRepository<TestUser>(readContext);
+
+            var found = repository.GetEntityByUsername(firstUser.Email);
+
+            found.Should().BeNull();
+        }
+
+        [Test]
+        public async Task TwoActiveUsersSharingAnEmail_WhenSearchingByEmail_ShouldReturnNoUser()
+        {
+            var firstUser = CreateActiveUser("first");
+            var secondUser = CreateActiveUser("second");
+            secondUser.Email = firstUser.Email;
+            await SeedAsync(firstUser, secondUser);
+            await using var readContext = new TestUserContext(options);
+            var repository = new UserRepository<TestUser>(readContext);
+
+            var found = repository.GetEntityByUsername(firstUser.Email);
+
+            found.Should().BeNull();
+        }
+
         private async Task SeedAsync(params object[] entities)
         {
             await using var seedContext = new TestUserContext(options);

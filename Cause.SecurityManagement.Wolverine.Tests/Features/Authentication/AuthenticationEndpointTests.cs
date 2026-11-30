@@ -53,7 +53,7 @@ public class RecoverAccountEndpointTests
     [Test]
     public async Task WhenRecovering_ShouldDelegateAndReturnNoContent()
     {
-        var result = await RecoverAccountEndpoint.HandleAsync(new AccountRecoveryRequest { Email = "x@y.com" }, authenticator);
+        var result = await RecoverAccountEndpoint.HandleAsync(new AccountRecoveryRequest { Email = "x@y.com" }, authenticator, ThrottledHttpContext.Create());
 
         await authenticator.Received(1).RecoverAccountAsync("x@y.com");
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
@@ -75,7 +75,7 @@ public class ValidateRecoverAccountEndpointTests
         authenticator.ValidateAccountRecoveryAsync("user", "code").Returns(expected);
 
         var result = await ValidateRecoverAccountEndpoint.HandleAsync(
-            new AccountRecoveryValidationRequest { Email = "user", ValidationCode = "code" }, authenticator);
+            new AccountRecoveryValidationRequest { Email = "user", ValidationCode = "code" }, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>()
             .Which.Value.Should().Be(expected);
@@ -87,7 +87,7 @@ public class ValidateRecoverAccountEndpointTests
         authenticator.ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
 
         var result = await ValidateRecoverAccountEndpoint.HandleAsync(
-            new AccountRecoveryValidationRequest { Email = "user", ValidationCode = "bad" }, authenticator);
+            new AccountRecoveryValidationRequest { Email = "user", ValidationCode = "bad" }, authenticator, ThrottledHttpContext.Create());
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.BadRequest>();
     }

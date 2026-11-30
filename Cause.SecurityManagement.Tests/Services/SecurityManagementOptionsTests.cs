@@ -11,6 +11,27 @@ public class SecurityManagementOptionsTests
     public void TearDown()
     {
         SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
+        _ = new SecurityManagementOptions();
+    }
+
+    [Test]
+    public void NewOptions_WhenCreated_ShouldEnableAuthenticationThrottling()
+    {
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+
+        _ = new SecurityManagementOptions();
+
+        SecurityManagementOptions.AuthenticationThrottlingIsEnabled.Should().BeTrue();
+    }
+
+    [Test]
+    public void Options_WhenDisablingAuthenticationThrottling_ShouldTurnThrottlingOff()
+    {
+        var options = new SecurityManagementOptions();
+
+        options.DisableAuthenticationThrottling();
+
+        SecurityManagementOptions.AuthenticationThrottlingIsEnabled.Should().BeFalse();
     }
 
     [Test]

@@ -63,6 +63,27 @@ public class UserAuthenticatorTests
         options = new SecurityManagementOptions();
     }
 
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    public async Task BlankUserNameOrEmail_WhenRecoveringAccount_ShouldNotLookUpAnyUser(string blankValue)
+    {
+        await service.RecoverAccountAsync(blankValue);
+
+        repository.DidNotReceive().GetEntityByUsername(Arg.Any<string>());
+        await multiAuthHandler.DidNotReceive().SendAccountRecoveryCodeAsync(Arg.Any<User>(), Arg.Any<ValidationCodeCommunicationType>());
+    }
+
+    [TestCase(null)]
+    [TestCase("   ")]
+    public async Task BlankUserNameOrEmail_WhenValidatingAccountRecovery_ShouldReturnNoResult(string blankValue)
+    {
+        var result = await service.ValidateAccountRecoveryAsync(blankValue, "12345678");
+
+        result.Should().BeNull();
+        repository.DidNotReceive().GetEntityByUsername(Arg.Any<string>());
+    }
+
     [Test]
     public async Task ActiveUser_WhenChangingPassword_ShouldRevokeAllTokensBeforeSavingAndSendEmailOnce()
     {

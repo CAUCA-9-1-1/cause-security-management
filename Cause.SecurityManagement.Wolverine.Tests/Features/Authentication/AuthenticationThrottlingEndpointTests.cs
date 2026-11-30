@@ -1,0 +1,248 @@
+using System.Net;
+using AwesomeAssertions;
+using Cause.SecurityManagement.Core;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
+using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Models.DataTransferObjects;
+using Cause.SecurityManagement.Models.ValidationCode;
+using Cause.SecurityManagement.Wolverine.Features.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+using NUnit.Framework;
+
+namespace Cause.SecurityManagement.Wolverine.Tests.Features.Authentication;
+
+[TestFixture]
+public class AuthenticationThrottlingEndpointTests
+{
+    private IEntityAuthenticator authenticator = null!;
+    private ManualTimeProvider timeProvider = null!;
+    private AuthenticationRequestThrottle throttle = null!;
+    private readonly LoginInformations someLogin = new() { UserName = "someUser", Password = "wrongPassword" };
+
+    [SetUp]
+    public void SetUp()
+    {
+        _ = new SecurityManagementOptions();
+        AuthenticationRequestThrottle.ResetUnprocessedForwardedHeadersReport();
+        authenticator = Substitute.For<IEntityAuthenticator>();
+        timeProvider = new ManualTimeProvider();
+        throttle = new AuthenticationRequestThrottle(timeProvider);
+    }
+
+    [TearDown]
+    public void TearDown()
+    {
+        throttle.Dispose();
+        AuthenticationRequestThrottle.ResetUnprocessedForwardedHeadersReport();
+        _ = new SecurityManagementOptions();
+    }
+
+    [Test]
+    public async Task FiveFailedLogons_WhenLoggingOnAgainFromSameAddress_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        var httpContext = ThrottledHttpContext.Create(throttle);
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "900");
+        await authenticator.Received(5).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task FiveFailedLogons_WhenLoggingOnFromAnotherAddress_ShouldCallAuthenticator()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle, IPAddress.Parse("198.51.100.20")));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+        await authenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task FourFailedLogonsThenSuccess_WhenFailingAgain_ShouldStillCallAuthenticator()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(4, ThrottledHttpContext.SomeClientAddress);
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(4, ThrottledHttpContext.SomeClientAddress);
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+    }
+
+    [Test]
+    public async Task LockedLogon_WhenLockDurationHasPassed_ShouldCallAuthenticatorAgain()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        timeProvider.Advance(TimeSpan.FromMinutes(15));
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+        await authenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task TwoRecoveryRequests_WhenRequestingAThirdTime_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
+    {
+        var request = new AccountRecoveryRequest { Email = "someone@example.test" };
+        await RecoverAccountEndpoint.HandleAsync(request, authenticator, ThrottledHttpContext.Create(throttle));
+        timeProvider.Advance(TimeSpan.FromMinutes(1));
+        await RecoverAccountEndpoint.HandleAsync(new AccountRecoveryRequest { Email = " SomeOne@Example.test " }, authenticator, ThrottledHttpContext.Create(throttle));
+        var httpContext = ThrottledHttpContext.Create(throttle);
+
+        var result = await RecoverAccountEndpoint.HandleAsync(request, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "540");
+        await authenticator.Received(2).RecoverAccountAsync(Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task ThrottledRecovery_WhenWindowHasPassed_ShouldAnswerNoContent()
+    {
+        var request = new AccountRecoveryRequest { Email = "someone@example.test" };
+        for (var attempt = 0; attempt < 3; attempt++)
+            await RecoverAccountEndpoint.HandleAsync(request, authenticator, ThrottledHttpContext.Create(throttle));
+        timeProvider.Advance(TimeSpan.FromMinutes(10));
+
+        var result = await RecoverAccountEndpoint.HandleAsync(request, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
+    }
+
+    [Test]
+    public async Task TenRecoveryValidations_WhenValidatingAnEleventhTime_ShouldAnswerTooManyRequests()
+    {
+        var request = new AccountRecoveryValidationRequest { Email = "someone@example.test", ValidationCode = "00000000" };
+        for (var attempt = 0; attempt < 10; attempt++)
+            await ValidateRecoverAccountEndpoint.HandleAsync(request, authenticator, ThrottledHttpContext.Create(throttle));
+        var httpContext = ThrottledHttpContext.Create(throttle);
+
+        var result = await ValidateRecoverAccountEndpoint.HandleAsync(request, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "600");
+        await authenticator.Received(10).ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task TwoResends_WhenResendingAThirdTime_ShouldAnswerTooManyRequests()
+    {
+        var someUserId = Guid.NewGuid();
+        await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(throttle, userId: someUserId));
+        await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(throttle, userId: someUserId));
+        var httpContext = ThrottledHttpContext.Create(throttle, userId: someUserId);
+
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "600");
+        await authenticator.Received(2).SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>());
+    }
+
+    [Test]
+    public async Task TwoResendsByAnotherUser_WhenResending_ShouldAnswerOk()
+    {
+        var otherUserId = Guid.NewGuid();
+        await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(throttle, userId: otherUserId));
+        await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(throttle, userId: otherUserId));
+
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(throttle, userId: Guid.NewGuid()));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok>();
+    }
+
+    [Test]
+    public async Task ThrottlingDisabled_WhenExceedingEveryLimit_ShouldNeverAnswerTooManyRequests()
+    {
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        var recovery = new AccountRecoveryRequest { Email = "someone@example.test" };
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        for (var attempt = 0; attempt < 2; attempt++)
+            await RecoverAccountEndpoint.HandleAsync(recovery, authenticator, ThrottledHttpContext.Create(throttle));
+
+        var logonResult = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+        var recoveryResult = await RecoverAccountEndpoint.HandleAsync(recovery, authenticator, ThrottledHttpContext.Create(throttle));
+
+        logonResult.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+        recoveryResult.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
+    }
+
+    [Test]
+    public async Task InternalAddressWithForwardedForHeader_WhenLoggingOn_ShouldLogAnErrorAndStillLogOn()
+    {
+        var throttleLogger = Substitute.For<ILogger<AuthenticationRequestThrottle>>();
+        using var loggingThrottle = new AuthenticationRequestThrottle(timeProvider, throttleLogger);
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        var httpContext = ThrottledHttpContext.Create(loggingThrottle, IPAddress.Parse("10.1.2.3"));
+        httpContext.Request.Headers["X-Forwarded-For"] = "203.0.113.99";
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>();
+        throttleLogger.ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ILogger.Log))
+            .Select(call => call.GetArguments()[0])
+            .Should().ContainSingle().Which.Should().Be(LogLevel.Error);
+    }
+
+    [Test]
+    public async Task FiveLogonsThatThrow_WhenLoggingOnWithTheRightPassword_ShouldCallAuthenticator()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).ThrowsAsync(new InvalidOperationException("unavailable"));
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var failingLogon = () => LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+            await failingLogon.Should().ThrowAsync<InvalidOperationException>();
+        }
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>();
+    }
+
+    [TestCase(null)]
+    [TestCase("   ")]
+    public async Task BlankEmail_WhenRecoveringAccount_ShouldAnswerNoContentWithoutCallingAuthenticator(string? blankEmail)
+    {
+        var result = await RecoverAccountEndpoint.HandleAsync(new AccountRecoveryRequest { Email = blankEmail! }, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
+        await authenticator.DidNotReceive().RecoverAccountAsync(Arg.Any<string>());
+    }
+
+    [TestCase(null)]
+    [TestCase("   ")]
+    public async Task BlankEmail_WhenValidatingAccountRecovery_ShouldAnswerBadRequestWithoutCallingAuthenticator(string? blankEmail)
+    {
+        var result = await ValidateRecoverAccountEndpoint.HandleAsync(
+            new AccountRecoveryValidationRequest { Email = blankEmail!, ValidationCode = "12345678" }, authenticator, ThrottledHttpContext.Create(throttle));
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.BadRequest>();
+        await authenticator.DidNotReceive().ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    private async Task FailLogonsAsync(int count, IPAddress clientAddress)
+    {
+        for (var attempt = 0; attempt < count; attempt++)
+            await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle, clientAddress));
+    }
+
+    private static void ShouldBeTooManyRequests(IResult result, HttpContext httpContext, string expectedRetryAfter)
+    {
+        result.Should().BeAssignableTo<IStatusCodeHttpResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
+        httpContext.Response.Headers.RetryAfter.ToString().Should().Be(expectedRetryAfter);
+    }
+}

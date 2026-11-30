@@ -1,6 +1,7 @@
 using Cause.SecurityManagement.Core.Authentication;
 using Cause.SecurityManagement.Core.Authentication.Certificate;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using Cause.SecurityManagement.Core.Repositories;
@@ -42,6 +43,8 @@ public static class ServiceCollectionExtensions
     {
         services.TryAddSingleton<IHttpContextAccessor, HttpContextAccessor>();
         services.AddScoped<IAuthenticationMultiFactorHandler<TUser>, AuthenticationMultiFactorHandler<TUser>>();
+        services.TryAddSingleton<ValidationCodeAttemptLimiter>();
+        services.TryAddSingleton<AuthenticationRequestThrottle>();
         services.AddScoped<IMobileVersionValidator, MobileVersionValidator>();
         services.AddScoped<ITokenGenerator, TokenGenerator>();
         services.AddScoped<ITokenReader, TokenReader>();

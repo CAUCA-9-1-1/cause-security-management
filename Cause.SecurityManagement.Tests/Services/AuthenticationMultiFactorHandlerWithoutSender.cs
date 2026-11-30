@@ -1,7 +1,9 @@
 ﻿using Cause.SecurityManagement.Core.Authentication.MultiFactor;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Tests.TestHosting;
 using AwesomeAssertions;
 using NSubstitute;
 using NUnit.Framework;
@@ -20,13 +22,26 @@ namespace Cause.SecurityManagement.Tests.Services
 
         private AuthenticationMultiFactorHandler<User> handler;
         private IUserValidationCodeRepository repository;
+        private ValidationCodeAttemptLimiter attemptLimiter;
+        private CapturingLogger<AuthenticationMultiFactorHandler<User>> logger;
 
         [SetUp]
         public void SetUpTest()
         {
-            someUser = new User { Id = someUserId };
+            someUser = new User { Id = someUserId, TwoFactorAuthenticatorEnabled = true };
             repository = Substitute.For<IUserValidationCodeRepository>();
-            handler = new AuthenticationMultiFactorHandler<User>(repository);
+            attemptLimiter = new ValidationCodeAttemptLimiter(new ManualTimeProvider());
+            logger = new CapturingLogger<AuthenticationMultiFactorHandler<User>>();
+            handler = new AuthenticationMultiFactorHandler<User>(repository, null, null, attemptLimiter, logger);
+            AuthenticationMultiFactorHandler<User>.ResetMissingRecoverySenderWarning();
+        }
+
+        [TearDown]
+        public void TearDownTest()
+        {
+            attemptLimiter.Dispose();
+            AuthenticationMultiFactorHandler<User>.ResetMissingRecoverySenderWarning();
+            _ = new SecurityManagementOptions();
         }
 
         [Test]
@@ -41,36 +56,41 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public async Task ExistingUser_WhenSendingValidationCode_ShouldSendCode()
+        public async Task ExistingUser_WhenRequestingNewCode_ShouldThrowWithoutSavingAnyCode()
+        {
+            var action = () => handler.SendNewValidationCodeAsync(someUser);
+
+            await action.Should().ThrowAsync<AuthenticationValidationCodeSenderNotFoundException>();
+            repository.DidNotReceive().SaveNewValidationCode(Arg.Any<UserValidationCode>());
+            repository.DidNotReceive().ReplaceValidationCodesOfType(Arg.Any<UserValidationCode>());
+            repository.DidNotReceive().DeleteValidationCodesOfType(Arg.Any<Guid>(), Arg.Any<ValidationCodeType>());
+        }
+
+        [Test]
+        public async Task UserWithMultiFactor_WhenLoggingIn_ShouldThrowWithoutSavingAnyCode()
         {
             var options = new SecurityManagementOptions();
-            options.UseMultiFactorAuthentication<IAuthenticationValidationCodeSender<User>, IAuthenticationValidationCodeValidator<User>>();
-            repository.GetLastCode(Arg.Is(someUser.Id)).Returns(new UserValidationCode());
+            options.UseMultiFactorAuthentication();
 
-            var action = () => handler.SendNewValidationCodeAsync(someUser);
+            var action = () => handler.SendValidationCodeWhenNeededAsync(someUser);
 
             await action.Should().ThrowAsync<AuthenticationValidationCodeSenderNotFoundException>();
+            repository.DidNotReceive().SaveNewValidationCode(Arg.Any<UserValidationCode>());
+            repository.DidNotReceive().ReplaceValidationCodesOfType(Arg.Any<UserValidationCode>());
         }
 
         [Test]
-        public async Task KnownUserWithExistingCode_WhenRequestingNewCode_ShouldDeactivateAllPreviousCodeAndSendNewOne()
+        public async Task KnownUser_WhenRecoveringAccount_ShouldSaveNothingAndWarnOnce()
         {
-            var someCode = new UserValidationCode { IdUser = someUserId, Type = ValidationCodeType.MultiFactorLogin };
-            repository.GetLastCode(Arg.Is(someUserId)).Returns(someCode);
+            await handler.SendAccountRecoveryCodeAsync(someUser);
+            await handler.SendAccountRecoveryCodeAsync(someUser);
 
-            var action = () => handler.SendNewValidationCodeAsync(someUser);
-
-            await action.Should().ThrowAsync<AuthenticationValidationCodeSenderNotFoundException>();
-        }
-
-        [Test]
-        public async Task KnownUserWithoutExistingCode_WhenRequestingNewCode_ShouldThrowException()
-        {
-            repository.GetLastCode(Arg.Is(someUserId)).Returns((UserValidationCode)null);
-
-            var action = () => handler.SendNewValidationCodeAsync(someUser);
-
-            await action.Should().ThrowAsync<UserValidationCodeNotFoundException>();
+            repository.DidNotReceive().SaveNewValidationCode(Arg.Any<UserValidationCode>());
+            repository.DidNotReceive().ReplaceValidationCodesOfType(Arg.Any<UserValidationCode>());
+            repository.DidNotReceive().DeleteValidationCodesOfType(Arg.Any<Guid>(), Arg.Any<ValidationCodeType>());
+            repository.DidNotReceive().DeleteExistingValidationCode(Arg.Any<Guid>());
+            logger.Warnings.Should().ContainSingle()
+                .Which.Should().NotContain(someUserId.ToString());
         }
     }
 }

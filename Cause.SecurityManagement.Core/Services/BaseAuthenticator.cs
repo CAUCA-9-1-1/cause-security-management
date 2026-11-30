@@ -175,6 +175,8 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
 
     public async Task RecoverAccountAsync(string usernameOrEmail)
     {
+        if (string.IsNullOrWhiteSpace(usernameOrEmail))
+            return;
         var entity = repository.GetEntityByUsername(usernameOrEmail.Trim());
         if (entity == null)
             return;
@@ -183,6 +185,8 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
 
     public async Task<LoginResult> ValidateAccountRecoveryAsync(string usernameOrEmail, string validationCode)
     {
+        if (string.IsNullOrWhiteSpace(usernameOrEmail))
+            return null;
         var entity = repository.GetEntityByUsername(usernameOrEmail.Trim());
         return entity == null ? null : await GetValidationResultAsync(validationCode, entity);
     }

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 using System.Text;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Microsoft.IdentityModel.Tokens;
 using Swashbuckle.AspNetCore.Annotations;
@@ -23,8 +24,13 @@ public abstract class BaseAuthenticationController(
     [Route("[Action]"), HttpPost, AllowAnonymous]
     [ProducesResponseType<LoginResult>(StatusCodes.Status200OK)]
     [SwaggerResponse(StatusCodes.Status200OK, "The login result with tokens", typeof(LoginResult))]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
-    [SwaggerOperation(Summary = "Authenticates a user and returns a login result with tokens")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many failed logins for this user name from this client address; the Retry-After header gives the delay in seconds")]
+    [SwaggerOperation(
+        Summary = "Authenticates a user and returns a login result with tokens",
+        Description = "After 5 failed logins within 15 minutes for the same user name and client address, that pair is refused for 15 minutes with 429. A successful login clears the failures.")]
     public async Task<ActionResult<LoginResult>> Logon([FromHeader(Name = "auth")] string? authorizationHeader, [FromBody] LoginInformations? loginInformations = null)
     {
         var login = GetLoginFromHeader(authorizationHeader) ?? loginInformations;
@@ -43,19 +49,55 @@ public abstract class BaseAuthenticationController(
 
     private async Task<ActionResult<LoginResult>> Logon(LoginInformations login)
     {
-        var result = await authenticator.LoginAsync(login.UserName, login.Password);
-        return result is null ? Unauthorized() : result;
+        var throttle = HttpContext.GetAuthenticationRequestThrottle();
+        var clientAddress = HttpContext.GetLogonClientAddress(throttle);
+        var decision = throttle.TryBeginLogon(login.UserName, clientAddress);
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+
+        LoginResult? result;
+        try
+        {
+            result = await authenticator.LoginAsync(login.UserName, login.Password);
+        }
+        catch
+        {
+            throttle.ReleaseLogonAttempt(login.UserName, clientAddress, decision);
+            throw;
+        }
+
+        if (result is null)
+        {
+            throttle.RecordFailedLogon(login.UserName, clientAddress);
+            return Unauthorized();
+        }
+
+        throttle.RecordSuccessfulLogon(login.UserName, clientAddress);
+        return result;
+    }
+
+    private StatusCodeResult TooManyRequests(ThrottleDecision decision)
+    {
+        Response.SetRetryAfter(decision);
+        return StatusCode(StatusCodes.Status429TooManyRequests);
     }
 
     [Route("validationCode"), HttpGet, Authorize(Roles = SecurityRoles.UserLoginWithMultiFactor)]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [SwaggerResponse(StatusCodes.Status200OK, "Validation code sent successfully")]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many codes requested for this user; the Retry-After header gives the delay in seconds")]
     [SwaggerOperation(
         Summary = "Sends a new validation code for multi-factor authentication via the specified communication type",
-        Description = "Requires one of the following roles: UserLoginWithMultiFactor")]
+        Description = "Requires one of the following roles: UserLoginWithMultiFactor. A user can request 2 new codes within 10 minutes; further requests get 429.")]
     public async Task<ActionResult> SendNewCodeAsync([FromQuery] ValidationCodeCommunicationType communicationType = ValidationCodeCommunicationType.Sms)
     {
+        var decision = HttpContext.GetAuthenticationRequestThrottle().TryResendValidationCode(HttpContext.GetThrottledUserId());
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+
         try
         {
             await authenticator.SendNewCodeAsync(communicationType);
@@ -73,7 +115,7 @@ public abstract class BaseAuthenticationController(
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid validation code")]
     [SwaggerOperation(
         Summary = "Verifies the multi-factor authentication code provided by the user",
-        Description = "Requires one of the following roles: UserLoginWithMultiFactor")]
+        Description = "Requires one of the following roles: UserLoginWithMultiFactor. A code is deleted after 5 failed attempts, and after 10 failed attempts within one hour the user's codes of that type are refused until the hour has passed.")]
     public async Task<ActionResult<LoginResult>> VerifyCode([FromBody] ValidationInformation validationInformation)
     {
         try
@@ -133,23 +175,50 @@ public abstract class BaseAuthenticationController(
 
     [HttpPost, Route("RecoverAccount"), AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [SwaggerOperation(Summary = "Recover account")]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [SwaggerOperation(
+        Summary = "Recover account",
+        Description = "Answers 204 whether or not the account exists. The same user name or email can be submitted 2 times within 10 minutes; further requests get 429, also for an unknown account.")]
     [SwaggerResponse(StatusCodes.Status204NoContent, "Recovery email has perharps been sent")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many recovery requests for this user name or email; the Retry-After header gives the delay in seconds")]
     public async Task<ActionResult> RecoverAccountAsync([FromBody] AccountRecoveryRequest request)
     {
+        var decision = HttpContext.GetAuthenticationRequestThrottle().TryStartAccountRecovery(request?.Email);
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+        if (string.IsNullOrWhiteSpace(request?.Email))
+            return NoContent();
+
         await authenticator.RecoverAccountAsync(request.Email);
         return NoContent();
     }
 
     [HttpPost, Route("RecoverAccountValidation"), AllowAnonymous]
     [ProducesResponseType<LoginResult>(StatusCodes.Status200OK)]
-    [SwaggerOperation(Summary = "Validate account recovery")]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [SwaggerOperation(
+        Summary = "Validate account recovery",
+        Description = "The same user name or email can be submitted 10 times within 10 minutes; further requests get 429. A recovery code is deleted after 5 failed attempts.")]
     [SwaggerResponse(StatusCodes.Status200OK, "Account validated", type: typeof(LoginResult))]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid code")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many validation attempts for this user name or email; the Retry-After header gives the delay in seconds")]
     public async Task<ActionResult> ValidateRecoverAccount([FromBody] AccountRecoveryValidationRequest request)
     {
+        var throttle = HttpContext.GetAuthenticationRequestThrottle();
+        var decision = throttle.TryValidateAccountRecovery(request?.Email);
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+        if (string.IsNullOrWhiteSpace(request?.Email))
+            return BadRequest();
+
         var result = await authenticator.ValidateAccountRecoveryAsync(request.Email, request.ValidationCode);
-        return result is null ? BadRequest() : Ok(result);
+        if (result is null)
+        {
+            throttle.RecordFailedAccountRecoveryValidation();
+            return BadRequest();
+        }
+        return Ok(result);
     }
 
     [HttpPost, Route("PasswordSetup"), AuthorizeByRoles(SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery)]

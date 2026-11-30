@@ -15,6 +15,7 @@ using NSubstitute;
 using NUnit.Framework;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models.ValidationCode;
 using NSubstitute.ExceptionExtensions;
 using Microsoft.IdentityModel.Tokens;
@@ -54,7 +55,10 @@ public class AuthenticationControllerTests
             {
                 HttpContext = new DefaultHttpContext
                 {
-                    RequestServices = new ServiceCollection().AddSingleton(passwordSetupTokenValidator).BuildServiceProvider()
+                    RequestServices = new ServiceCollection()
+                        .AddSingleton(passwordSetupTokenValidator)
+                        .AddSingleton(new AuthenticationRequestThrottle())
+                        .BuildServiceProvider()
                 }
             }
         };

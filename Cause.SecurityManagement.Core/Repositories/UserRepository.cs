@@ -63,8 +63,11 @@ namespace Cause.SecurityManagement.Core.Repositories
 
         public TUser GetEntityByUsername(string userName)
         {
-            return context.Users
-                .FirstOrDefault(user => (user.UserName == userName || user.Email == userName) && user.IsActive);
+            var matchingUsers = context.Users
+                .Where(user => (user.UserName == userName || user.Email == userName) && user.IsActive)
+                .Take(2)
+                .ToList();
+            return matchingUsers.Count == 1 ? matchingUsers[0] : null;
         }
 
         public string GetPassword(Guid userId)
