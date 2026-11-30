@@ -50,6 +50,20 @@ controllers (`/api/Authentication/*`, `/api/KeycloakConfiguration`, `/GroupManag
 `BaseUserEditionController`, `BaseUserPermissionDetailsController` or the OData list controllers. The
 OData group feed stays the host's responsibility, as with MVC.
 
+- The group endpoints (`GET` and `DELETE /GroupManagement/{groupId:guid}`, `POST /GroupManagement`,
+  `GET /GroupManagement/name-availability`) take an `IGroupManagementAuthorizer`
+  (`Cause.SecurityManagement.Core.Services.Management`) with the same three methods and call order as
+  the MVC hooks (see [management-controllers.md](management-controllers.md)). The library registers
+  no implementation: register your own, or the endpoints fail to resolve.
+
+  ```csharp
+  builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
+  ```
+- `/UserSearch` and `/PermissionManagement` carry no authorization metadata and have no authorizer:
+  only the `FallbackPolicy` protects them, and every principal it admits can call them.
+- `/api/Authentication/PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery`, with the
+  same single-use token rule as MVC.
+
 Sagas:
 - `UserLoginSaga`, correlated on the user id: `StartUserLogin(userId)` after a login returning
   `MustVerifyCode = true`, then `ResendLoginCode(userId, communicationType)` or

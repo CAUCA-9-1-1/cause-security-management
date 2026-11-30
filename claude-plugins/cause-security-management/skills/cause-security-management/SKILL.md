@@ -7,8 +7,8 @@ description: >
   ([AdministratorOrUserWithPermission], [UserWithPermission]), and the user, group and permission
   management controllers. Use it whenever code references a Cause.SecurityManagement package, calls
   InjectSecurityServices, AddTokenAuthentication, AddAuthorizationFor*, AddPermissionBasedAuthorization
-  or AddSecurityManagementHandlers, subclasses BaseSecurityContext or a Base*Controller of the library,
-  or when someone asks to secure, protect or restrict an endpoint by permission in a Cauca API — even if
+  or AddSecurityManagementHandlers, subclasses BaseSecurityContext, BaseAuthenticator or a library
+  Base*Controller, or when someone asks to secure, protect or restrict an endpoint by permission in a Cauca API — even if
   the library is not named. Triggers: "sécuriser un endpoint", "ajouter une permission",
   "UserWithPermission", "Keycloak", "certificat console", "système externe", "403 inattendu",
   "gestion des usagers", "Cause.SecurityManagement".
@@ -39,10 +39,10 @@ Both combine `AddTokenAuthentication`, a hand-built `FallbackPolicy` and `AddPer
 
 | Task | Read |
 |---|---|
-| Wire the library into a new API, `appsettings`, DbContext, options of `InjectSecurityServices` | [references/setup.md](references/setup.md) |
+| Wire the library into a new API, `appsettings`, DbContext, options of `InjectSecurityServices`; password flows and custom authenticators | [references/setup.md](references/setup.md) |
 | Choose an authentication scheme or an `AddAuthorizationFor*` baseline; Keycloak, certificates, external systems; roles and policy names | [references/authentication-and-authorization.md](references/authentication-and-authorization.md) |
 | Restrict an endpoint by permission tag; diagnose an unexpected 403 | [references/permission-gate.md](references/permission-gate.md) |
-| Expose user, group or permission management screens (`@cauca-911/cauca-management`) | [references/management-controllers.md](references/management-controllers.md) |
+| Expose user, group or permission management screens (`@cauca-911/cauca-management`), `BaseUserManagementController` | [references/management-controllers.md](references/management-controllers.md) |
 | Host on Wolverine HTTP instead of MVC | [references/wolverine.md](references/wolverine.md) |
 
 ## Facts that bite
@@ -53,8 +53,9 @@ or review.
 **Setup**
 - `BaseSecurityContext.OnModelCreating` does not apply the library's EF mappings. Call
   `AddSecurityManagementMappings(modelBuilder)` in your override.
-- `EnsureAdminIsCreated()` seeds user `admin` with a password hardcoded in the library. Never let that
-  account reach a networked environment unchanged.
+- `EnsureAdminIsCreated()` seeds user `admin` with a password hardcoded in the library, flagged
+  `PasswordMustBeResetAfterLogin` so it must be changed at first login. An `admin` that already exists
+  is left untouched, flag included: check older seeded accounts yourself.
 - Rely on an `AddAuthorizationFor*` `FallbackPolicy` for "authenticated by default". Do not add the
   MVC filter `AskForAuthorizationByDefault` to new code: under endpoint routing it is ANDed with every
   endpoint's own requirement and refuses Keycloak Administrators and MFA or recovery tokens.
@@ -63,6 +64,11 @@ or review.
 - Every `AddAuthorizationFor*` sets `AuthorizationOptions.FallbackPolicy`, which applies only to
   endpoints with **no** authorization metadata. An endpoint with `[Authorize(Roles = ...)]` or a
   named policy replaces the baseline instead of adding to it.
+- `InjectSecurityServices` sets `DefaultPolicy` to the `FallbackPolicy` whenever one exists, so a bare
+  `[Authorize]` (no `Roles`, no `Policy`) enforces the baseline, not "any authenticated token". It
+  is redundant: remove it, and name a role or policy where another kind of caller is intended. A
+  `DefaultPolicy` the host sets itself is overwritten too; move its requirements to the
+  `FallbackPolicy` or a named policy.
 - `AddAuthorizationForKeycloakAndRegularUserSchemes` requires the `Administrator` role, not
   `RegularUser` — despite its XML doc. Internal users are denied by default under it.
 - `Administrator` is granted to every Keycloak-authenticated principal, by `MultiJwtClaimsTransformer`,
@@ -86,18 +92,34 @@ or review.
   Adding an attribute to an endpoint an integration calls breaks that integration.
 
 **Management controllers**
-- Two `BaseGroupManagementController` and two `BasePermissionManagementController` exist. The ones in
-  `Cause.SecurityManagement.Controllers` (`api/groups`, `api/permissions`) are `[Obsolete]`. Use the
-  ones in `Cause.SecurityManagement.Controllers.Management`.
-- The default convention requires an authenticated caller, not a permission. Put a permission attribute
-  on every management subclass. Implement the row-scope methods (`CanEditUserAsync`,
-  `CanGrantGroupsAsync`, `CanViewPermissionsForUserAsync`) with a real check, never `true`.
+- The legacy `api/groups` and `api/permissions` controllers are gone. Use the ones in
+  `Cause.SecurityManagement.Controllers.Management`. `BaseUserManagementController` (`api/users`) keeps
+  only `DeleteUser`, `POST password`, `UserNameAlreadyExist` and `EmailIsAlreadyInUse`.
+- Without an attribute, a management endpoint is protected only by the `FallbackPolicy`. Put a
+  permission attribute on every management subclass (`GroupManagement`, `PermissionManagement`,
+  `UserSearch`, `GroupList`, `UserEdition`, `UserPermissionDetails`, `UserList`): `PermissionManagement`
+  and `UserSearch` have no other protection.
+- Implement the abstract hooks with a real check, never an unconditional `true`: `CanManageGroupAsync`,
+  `CanGrantPermissionsAsync`, `CanChangeMembershipAsync`, `CanEditUserAsync`, `CanGrantGroupsAsync`,
+  `CanViewPermissionsForUserAsync`, `CanDeactivateUser`. A Wolverine host registers its own
+  `IGroupManagementAuthorizer`.
+- An empty `RequiredPermissionForAllGroupsAccess` grants all-groups access to nobody. Configure it
+  wherever all-groups access is expected.
+
+**Passwords**
+- `PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery` tokens, once each. A logged-in user
+  changes the password through `POST api/users/password`, which requires `currentPassword` by default.
+- Every password change revokes the user's refresh tokens (a user changing their own password keeps the
+  current session) and calls `IEmailForUserModificationSender` when one is registered.
+- A host `BaseAuthenticator` subclass must implement `OnPasswordChangingAsync` and
+  `OnPasswordChangedAsync`. Login compares hashed passwords only: hash any clear-text `Password` rows
+  before upgrading.
 
 **Runtime state**
 - `SecurityManagementOptions` keeps the MFA flag, the current-password flag and the authentication
-  scheme in **static** properties, and each `new SecurityManagementOptions()` resets both flags. Calling
-  `InjectSecurityServices` twice in one process (test hosts, two registrations) keeps the last call's
-  settings for everyone.
+  scheme in **static** properties, and each `new SecurityManagementOptions()` turns MFA off and
+  current-password validation on. Calling `InjectSecurityServices` twice in one process (test hosts,
+  two registrations) keeps the last call's settings for everyone.
 
 ## Before production
 

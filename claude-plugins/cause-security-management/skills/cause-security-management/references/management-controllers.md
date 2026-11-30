@@ -13,18 +13,24 @@ and passes the request `CancellationToken` down to EF Core.
 
 1. **Who may open the screen** — a permission attribute on the subclass
    (`[UserWithPermission]` or `[AdministratorOrUserWithPermission]`, see
-   [permission-gate.md](permission-gate.md)). The library's default convention only requires *an*
-   authenticated caller; without an attribute, every authenticated user reaches the endpoint.
-2. **Which rows this caller may act on** — the abstract `Can…Async` methods. They are abstract on
-   purpose (ADR `2026-08-24-host-owned-row-scope-checks-on-management-endpoints`): forgetting them is a
-   build error, not a data leak. Implement them with a real scope check. Returning `true` restores the
-   leak the ADR closed; if every caller truly may act on every row, say why in the method name or a
-   one-line comment.
+   [permission-gate.md](permission-gate.md)). The base controllers carry no authorization metadata:
+   without an attribute, every caller the `FallbackPolicy` admits reaches the endpoint.
+   `PermissionManagement`, `UserSearch` and the OData feeds have no hooks, so the attribute is their
+   only protection.
+2. **Which rows this caller may act on** — the abstract `Can…` hooks. They are abstract on purpose
+   (ADR `2026-11-26-host-owned-authorization-hooks-on-management-endpoints`, which supersedes
+   `2026-08-24`): forgetting them is a build error, not a data leak. Implement them with a real scope
+   check. Returning `true` removes the check; if every caller truly may act on every row, say why in
+   the method name or a one-line comment. A subclass that overrides an action without calling `base`
+   skips its hooks. On Wolverine, the group hooks come from a host-registered
+   `IGroupManagementAuthorizer` (see [wolverine.md](wolverine.md)).
 
 `customer-portal` is the reference: it registers its own `IUserVisibilityReader` for these checks.
 
-`SecurityConfiguration.RequiredPermissionForAllGroupsAccess` is enforced only by the legacy services.
-If the application uses it, apply the same rule in `CanGrantGroupsAsync`.
+`SecurityConfiguration.RequiredPermissionForAllGroupsAccess` is read by `IUserGroupPermissionService`
+(used by `UserManagementService.UpdateUserGroup`); an empty value grants all-groups access to nobody.
+`GroupManagement` and `UserEdition` do not read it: if the application uses it, apply the same rule in
+`CanManageGroupAsync`, `CanChangeMembershipAsync` and `CanGrantGroupsAsync`.
 
 ## Routes have no `api/` prefix
 
@@ -37,20 +43,41 @@ The base routes are `GroupManagement`, `UserSearch`, `PermissionManagement`, `Us
 
 | Base class | Route | Host must provide |
 |---|---|---|
-| `BaseGroupManagementController(IGroupManagementApiService, IValidator<GroupDto>)` | `GroupManagement`: `GET name-availability`, `GET {groupId}`, `POST` (upsert), `DELETE {groupId}` | An empty subclass |
-| `BaseUserSearchController(IUserSearchService)` | `UserSearch`: paged search over active users | An empty subclass |
-| `BasePermissionManagementController(IPermissionCatalogService)` | `PermissionManagement`: assignable permission catalog | An empty subclass |
+| `BaseGroupManagementController(IGroupManagementApiService, IValidator<GroupDto>)` | `GroupManagement`: `GET name-availability?name=&groupId=` (`groupId` required), `GET {groupId}`, `POST` (upsert), `DELETE {groupId}` | `CanManageGroupAsync`, `CanGrantPermissionsAsync`, `CanChangeMembershipAsync` |
+| `BaseUserSearchController(IUserSearchService)` | `UserSearch`: `POST`, paged search over active users | A subclass with a permission attribute |
+| `BasePermissionManagementController(IPermissionCatalogService)` | `PermissionManagement`: assignable permission catalog | A subclass with a permission attribute |
 | `BaseUserEditionController<TUser, TUserForEdition>(IUserNameAvailabilityReader, IValidator<TUserForEdition>)` | `UserEdition`: `GET {userId}`, `POST` (create when `Id` is empty, update otherwise), `GET username-available` | `CanEditUserAsync`, `CanGrantGroupsAsync`, `ReadForEditionAsync`, `WriteForEditionAsync`, and the validator |
 | `BaseUserPermissionDetailsController(IUserPermissionDetailReader)` | `UserPermissionDetails`: `GET user/{userId}` | `CanViewPermissionsForUserAsync` |
-| `BaseGroupListController` | OData `odata/GroupList` (subclass named `GroupListController`) | `Get()` returning `IQueryable<GroupListItem>`, plus every OData concern |
-| `BaseUserListController<TUserListItem>` | OData `odata/UserList` (subclass named `UserListController`) | `Get()` returning the host's row type, **filtered to the users the caller may see**, plus every OData concern |
+| `BaseGroupListController` | OData `odata/GroupList` (subclass named `GroupListController`) | A permission attribute, `Get()` returning `IQueryable<GroupListItem>`, plus every OData concern |
+| `BaseUserListController<TUserListItem>` | OData `odata/UserList` (subclass named `UserListController`) | A permission attribute, `Get()` returning the host's row type, **filtered to the users the caller may see**, plus every OData concern |
 
 ```csharp
 using Cause.SecurityManagement.Controllers.Management;
+using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 
 [UserWithPermission(Permissions.CanAccessGroups)]
-public class GroupManagementController(IGroupManagementApiService service, IValidator<GroupDto> validator)
-    : BaseGroupManagementController(service, validator);
+public class GroupManagementController(
+    IGroupManagementApiService service,
+    IValidator<GroupDto> validator,
+    IGroupScopeReader scope)
+    : BaseGroupManagementController(service, validator)
+{
+    protected override Task<bool> CanManageGroupAsync(Guid groupId, bool isNewGroup, CancellationToken cancellationToken)
+        => scope.CanManageGroupAsync(groupId, isNewGroup, cancellationToken);
+
+    protected override Task<bool> CanGrantPermissionsAsync(GroupChanges changes, CancellationToken cancellationToken)
+        => scope.CanGrantAsync(changes, cancellationToken);
+
+    protected override Task<bool> CanChangeMembershipAsync(GroupChanges changes, CancellationToken cancellationToken)
+        => scope.CanChangeMembersAsync(changes.AddedUserIds, changes.RemovedUserIds, cancellationToken);
+}
+
+[UserWithPermission(Permissions.CanAccessGroups)]
+public class UserSearchController(IUserSearchService service) : BaseUserSearchController(service);
+
+[UserWithPermission(Permissions.CanAccessGroups)]
+public class PermissionManagementController(IPermissionCatalogService service)
+    : BasePermissionManagementController(service);
 
 [UserWithPermission(Permissions.CanAccessUsers)]
 public class UserEditionController(
@@ -74,13 +101,39 @@ public class UserEditionController(
 }
 ```
 
-`IUserVisibilityReader` and `IUserEditionService` are host types; the library has neither.
+`IGroupScopeReader`, `IUserVisibilityReader` and `IUserEditionService` are host types; the library has
+none of them.
 
 - `CanEditUserAsync` also runs on creation, with `Guid.Empty`. Decide explicitly whether any caller of
   the screen may create users.
 - `POST GroupManagement` is an upsert: the client generates the `Guid` of new groups and
   group-permissions and posts the whole object; permission overrides and membership are reconciled
-  against the payload.
+  against the payload. Members whose user is inactive are never removed by a save.
+
+### Group hooks
+
+- `CanManageGroupAsync(groupId, isNewGroup, ct)` is the single decision for creating, reading, editing
+  and deleting a group, taken before the group is read or written. `isNewGroup` is `true` when a `POST`
+  creates the group, or when a name is checked for a group that does not exist yet (`groupId` is then
+  the one the client generated); `GET {groupId}` and `DELETE` pass `false`. `DELETE` calls no other
+  hook and removes every permission row and membership of the group.
+- `CanGrantPermissionsAsync` runs only when `GroupChanges.ChangesPermissions` is `true`,
+  `CanChangeMembershipAsync` only when `ChangesMembership` is `true`; a rename needs neither.
+  `GroupChanges` is the difference with the stored group, not the payload: `GrantedModulePermissionIds`,
+  `DeniedModulePermissionIds`, `RemovedAllowedModulePermissionIds`, `RemovedDeniedModulePermissionIds`,
+  `AssignableByAllUsersChanged` with the new `AssignableByAllUsers`, `AddedUserIds`, `RemovedUserIds`.
+- Removing a deny row, or turning `AssignableByAllUsers` on, loosens the group like a grant: a hook that
+  reads only `GrantedModulePermissionIds` approves both unseen. Removing a member also lifts the group's
+  denials for that member.
+- `POST` order, first refusal wins and nothing is written: validation (400), `CanManageGroupAsync`
+  (403), name used by another group, case-insensitive (400 on `Name`), added user missing or inactive
+  (400 on `Users`), `CanGrantPermissionsAsync` (403), `CanChangeMembershipAsync` (403), save.
+- `GET name-availability` requires `groupId` (400 when missing or malformed) and asks
+  `CanManageGroupAsync` before reading any name (403). It answers `{ "isAvailable": bool }`; a blank
+  name is never available and the group's own current name never conflicts. The former optional
+  exclusion parameter no longer exists.
+- Names are unique on save but not by a database index. Groups that already share a name must be
+  renamed before one of them can be saved again.
 
 ## OData feeds
 
@@ -95,6 +148,7 @@ services.AddControllers().AddOData(options => options
     .AddRouteComponents("odata", builder.GetEdmModel())
     .Filter().OrderBy().Count().SetMaxTop(null));
 
+[UserWithPermission(Permissions.CanAccessGroups)]
 public class GroupListController(MyDbContext context) : BaseGroupListController
 {
     [EnableQuery]
@@ -107,10 +161,33 @@ stripping its diacritics. Expose every `Searchable*` column **already normalised
 diacritics) from a database view (PostgreSQL `unaccent()`, a MariaDB collation or `CONVERT`) mapped
 with `ToView(...)`. Normalising in C# breaks server-side filtering.
 
-## Legacy controllers — do not use in new code
+## `BaseUserManagementController` — self-service actions only
 
-- `Cause.SecurityManagement.Controllers.BaseGroupManagementController` (`api/groups`) and
-  `Cause.SecurityManagement.Controllers.BasePermissionManagementController` (`api/permissions`) are
-  `[Obsolete]`. Same class names as the new ones: check the `using`.
-- `BaseUserManagementController<TService, TUser>(TService)` (`api/users`) is the older synchronous
-  user API, still used by existing screens. Its constructor takes only the service.
+`BaseUserManagementController<TService, TUser>(TService)` (namespace `Cause.SecurityManagement.Controllers`,
+route `api/users`) keeps four synchronous actions: `DELETE {userId}`, `POST password`,
+`POST UserNameAlreadyExist` and `POST EmailIsAlreadyInUse`. Its constructor takes only the service.
+
+```csharp
+public class UserManagementController(IUserManagementService<User> service, IUserVisibilityReader visibility)
+    : BaseUserManagementController<IUserManagementService<User>, User>(service)
+{
+    protected override bool CanDeactivateUser(Guid userId) => visibility.CanSeeUser(userId);
+}
+```
+
+- `CanDeactivateUser` is abstract; `DELETE` answers 403 without calling the service when it refuses.
+  An override of `DeleteUser` that does not call `base` skips it.
+- `POST password` (`[Authorize(Roles = SecurityRoles.UserAndUserRecovery)]`) always targets the user of
+  the caller's token; the `Id` in the body is ignored. A `RegularUser` must send `currentPassword`
+  (400 otherwise) unless the host called `DisableCurrentPasswordValidationOnPasswordChange()`. A
+  `UserRecovery` caller needs no current password, but its token is single-use (401 on replay).
+- A permission attribute on this subclass also applies to `POST password` (requirements combine with
+  AND) and would lock out users without the tag and every `UserRecovery` caller.
+- Removed actions and their replacements: `GET` list → `BaseUserListController`; `GET {userId}`,
+  `POST`, groups → `BaseUserEditionController`; `GET {userId}/permissions` →
+  `BaseUserPermissionDetailsController`; direct user permissions → grant through groups
+  (`GroupManagement`). A subclass that still declares one of them with `new` publishes it again:
+  delete the method.
+- The legacy `api/groups` and `api/permissions` controllers, `IGroupManagementService` and
+  `IPermissionManagementService` were removed; their routes and payloads differ from `GroupManagement`
+  and `PermissionManagement`, so clients must be updated.

@@ -33,10 +33,10 @@ Wolverine HTTP, read this file for the configuration and the DbContext, then [wo
 | `PreviousSecretKey`, `AllowTokenRefreshWithPreviousSecretKey` | `null`, `false` | Key rotation: accept a refresh signed with the old key |
 | `AccessTokenLifeTimeInMinutes` | 60 | Access token lifetime |
 | `RefreshTokenLifeTimeInMinutes` | 540 | Refresh token lifetime |
-| `TemporaryAccessTokenLifeTimeInMinutes` | 5 | Token with a temporary role (MFA, recovery, password setup) |
+| `TemporaryAccessTokenLifeTimeInMinutes` | 5 | Token with a temporary role (MFA, recovery, password setup). Password setup and recovery tokens are also single-use |
 | `RefreshTokenCanExpire` | `true` | `false` makes refresh tokens permanent |
 | `RequiredPermissionForLogin` | `null` | Permission tag a user needs to log in |
-| `RequiredPermissionForAllGroupsAccess` | `null` | Legacy services only (`api/groups`, `api/users`): a user without this tag reaches only groups marked `AssignableByAllUsers`. The new management controllers ignore it; enforce the rule in `CanGrantGroupsAsync` |
+| `RequiredPermissionForAllGroupsAccess` | `null` | Read by `IUserGroupPermissionService` (used by `UserManagementService.UpdateUserGroup`): a user without this tag reaches only groups marked `AssignableByAllUsers`. **Empty or missing grants all-groups access to nobody.** The management controllers ignore it; enforce the rule in their hooks |
 | `CertificateIssuers` | — | Accepted suffixes of the `ssl-client-issuer-dn` header for certificate authentication. **Empty or missing accepts any issuer** |
 | `MinimalVersion`, `LatestVersion` | — | Mobile client version checks (`VersionValidator` endpoints), semantic versions |
 
@@ -107,6 +107,12 @@ app.UseAuthorization();
   [authentication-and-authorization.md](authentication-and-authorization.md).
 - The `AddAuthorizationFor*` call sets the `FallbackPolicy`, which is what requires authentication on
   every endpoint without authorization metadata. That is the secure default to rely on.
+- `InjectSecurityServices` also registers `DefaultPolicyFollowsFallbackPolicy`, a post-configuration
+  that copies the `FallbackPolicy` into `DefaultPolicy`. A bare `[Authorize]` therefore enforces the
+  baseline (a temporary-role or `ExternalSystem` token gets 403 under `AddAuthorizationForRegularUser`).
+  Remove bare `[Authorize]` attributes; `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or
+  `Policy` counts as bare too, so give it an explicit role or policy. Do not add a global
+  "authenticated user" `AuthorizeFilter` either: it admits temporary tokens.
 - `InjectSecurityControllers()` adds the library assembly as an MVC application part. It activates the
   concrete controllers `AuthenticationController`, `ExternalSystemAuthenticationController`,
   `KeycloakConfigurationController` and `MeController`. `ExternalSystemAuthenticationController` adds
@@ -131,28 +137,52 @@ app.UseAuthorization();
 | `UseMultiFactorAuthentication()` | Turns on MFA; you register the sender and validator yourself |
 | `UseMultiFactorAuthentication<TSender>()` | MFA with a code sender (`IAuthenticationValidationCodeSender<TUser>`); the library checks the stored code itself |
 | `UseMultiFactorAuthentication<TSender, TValidator>()` | MFA with a sender and a validator (`IAuthenticationValidationCodeValidator<TUser>`) |
-| `UseCurrentPasswordValidationOnPasswordChange()` | A password change requires the current password |
+| `UseCurrentPasswordValidationOnPasswordChange()` | A password change through `POST api/users/password` requires the current password. It is the default |
+| `DisableCurrentPasswordValidationOnPasswordChange()` | Turns that validation off. Setting the static property before `InjectSecurityServices` has no effect |
 | `UseCustomAuthenticationScheme(scheme)` | Changes the `AuthorizationType` returned in `LoginResult` (default `Bearer`) and the second scheme of `apicertificatepolicy`. It changes no `AddAuthorizationFor*` policy |
 | `SendEmailWhenUserAreBeingModified<T>()` | `IEmailForUserModificationSender` |
 | `ManageDeviceWhenCreatingRegularUser<T>()` | `IDeviceManager` |
 | `SetUserAdditionalInformationProvider<TUser, T>()` | Adds application claims to the token (`IUserAdditionalInformationProvider<TUser>`) |
-| `SetCustomUserManagementService<TUser, TService, TImpl>()` | Replaces `IUserManagementService<TUser>` |
+| `SetCustomUserManagementService<TUser, TService, TImpl>()` | Replaces `IUserManagementService<TUser>`. `POST api/users/password` calls `ChangeOwnPasswordAsync` and `ChangePasswordFromRecoveryAsync`: override those, not the synchronous `ChangePassword` |
 | `SetUserAuthenticationService<TService, TImpl>()` | Replaces `IUserAuthenticator` |
 | `SetUserTokenRefresher<TService, TImpl>()` | Replaces `IUserTokenRefresher` |
 | `SetCurrentUserService<TService, TImpl>()` | Replaces `ICurrentUserService` |
 
 The MFA, current-password and scheme settings are **static** on `SecurityManagementOptions`. Each
-`new SecurityManagementOptions()` (so each `InjectSecurityServices` call) resets the MFA and
-current-password flags. Call `InjectSecurityServices` once per process.
+`new SecurityManagementOptions()` (so each `InjectSecurityServices` call) turns MFA off and
+current-password validation on. Call `InjectSecurityServices` once per process.
+
+## Password flows
+
+| Caller | Endpoint | Rule |
+|---|---|---|
+| Forced change after login (`UserPasswordSetup`) or account recovery (`UserRecovery`) | `POST api/Authentication/PasswordSetup` (MVC and Wolverine) | Only these two roles; a `RegularUser` gets 403. The token is single-use, consumed before the change (401 on replay or for an unknown or inactive user) |
+| Logged-in user (`RegularUser`) | `POST api/users/password` of a `BaseUserManagementController` subclass | `currentPassword` required by default; the target is the token's user |
+| Recovery (`UserRecovery`) | `POST api/users/password` | No current password; single-use token |
+
+- A blank new password answers 400 on both endpoints.
+- Every change (both endpoints, recovery, an administrator reset through `UpdateUser`) removes the
+  user's refresh tokens for every issuer before saving, so other sessions end when their access token
+  expires. Only a `RegularUser` changing their own password keeps the current session.
+- After a successful change, `IEmailForUserModificationSender.SendEmailForModifiedPassword` is called
+  when a sender is registered and the user is active; a sender failure is logged and the change kept.
+- Login always hashes the submitted password. Users flagged `PasswordMustBeResetAfterLogin` whose
+  `Password` column still holds clear text can no longer log in: hash those rows before upgrading
+  (README, "Breaking changes: login").
+- Prefer the async service members (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`,
+  `ChangePasswordFromRecoveryAsync`); the synchronous ones block on the token revocation.
 
 ## Administrator user
 
 `IAdministratorUserGenerator.EnsureAdminIsCreated()` creates the internal user `admin` when it is
 missing, with a **password hardcoded in the library** and therefore known to anyone who reads its
-source. Use it only for a local or test database, or change the password (or deactivate the account)
-right after the first start, before the API is reachable from a network. Resolve it from a scope after
-the application is built, never through `services.BuildServiceProvider()` inside `ConfigureServices`
-(that builds a second container).
+source. The account is created with `PasswordMustBeResetAfterLogin = true`: its first login only gets
+a `UserPasswordSetup` token, and the password must be changed through `PasswordSetup`. An `admin` that
+already exists is left untouched, so an account seeded before this flag, or by the host's own
+migrations, may still use the original password: check it. Prefer a local or test database, and
+deactivate the account when it is not needed, before the API is reachable from a network. Resolve it
+from a scope after the application is built, never through `services.BuildServiceProvider()` inside
+`ConfigureServices` (that builds a second container).
 
 ```csharp
 using (var scope = app.Services.CreateScope())
@@ -175,3 +205,36 @@ public class DeviceAuthenticationController(
 
 It inherits `Logon`, `Refresh`, `State`, `RecoverAccount`, `RecoverAccountValidation`,
 `PasswordSetup` and the MFA `validationCode` routes.
+
+An authenticator deriving from `BaseAuthenticator<TEntity, TEntityToken>` must implement two abstract
+hooks around `ChangePasswordAsync`: `OnPasswordChangingAsync` runs before the new password is saved
+(revoke the entity's sessions there, so a failure leaves the password unchanged) and
+`OnPasswordChangedAsync` after it (notify the entity there). `UserAuthenticator<TUser>` already does
+both for users. A class implementing `IEntityAuthenticator` directly must add
+`Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)`.
+
+```csharp
+public class DeviceAuthenticator(
+    ICurrentUserService currentUserService,
+    IAuthenticableEntityRepository<Device> repository,
+    IAuthenticationMultiFactorHandler<Device> multiFactorHandler,
+    IEntityTokenGenerator<DeviceToken> tokenGenerator,
+    IOptions<SecurityConfiguration> configuration,
+    IDeviceTokenStore tokens)
+    : BaseAuthenticator<Device, DeviceToken>(currentUserService, repository, multiFactorHandler, tokenGenerator, configuration),
+      IDeviceAuthenticator
+{
+    protected override Task OnPasswordChangingAsync(Device entity, CancellationToken cancellationToken)
+        => tokens.RemoveAllAsync(entity.Id, cancellationToken);
+
+    protected override Task OnPasswordChangedAsync(Device entity, CancellationToken cancellationToken)
+        => Task.CompletedTask; // devices have no email address to notify
+}
+```
+
+`Device`, `DeviceToken`, `IDeviceTokenStore` and `IDeviceAuthenticator` are host types. Every
+`PasswordSetup` route consumes the caller's temporary token through the one registered
+`IPasswordSetupTokenValidator`. The default, `PasswordSetupTokenValidator<TUser>`, looks the token up
+among the users' tokens only, so another entity's token gets 401: a host serving another entity
+registers a validator that handles both its tokens and the users'. With no validator registered at all,
+the single-use check is skipped and a warning is logged once.

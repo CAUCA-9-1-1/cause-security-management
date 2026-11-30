@@ -12,7 +12,7 @@ see [permission-gate.md](permission-gate.md).
 | `Administrator` | `Administrator` | **Every** Keycloak-authenticated principal (claims transformer). Never by the library's login |
 | `ApiCertificate` | `Console` | A console integration. The library never issues this role: it routes a Bearer JWT carrying it to the host's console handler (`AddTokenAuthenticationWithCertificates<THandler>`) |
 | `ExternalSystem` | `ExternalSystem` | External system, by certificate or by token |
-| `UserLoginWithMultiFactor`, `UserRecovery`, `UserCreation`, `UserPasswordSetup` | same | Temporary roles on a short token (`TemporaryAccessTokenLifeTimeInMinutes`) during MFA, recovery, creation or password setup |
+| `UserLoginWithMultiFactor`, `UserRecovery`, `UserCreation`, `UserPasswordSetup` | same | Temporary roles on a short token (`TemporaryAccessTokenLifeTimeInMinutes`) during MFA, recovery, creation or password setup. A `UserPasswordSetup` or `UserRecovery` token changes the password once, then gets 401 |
 
 `SecurityRoles.UserAndUserCreation` and `UserAndUserRecovery` are comma-joined strings meant for
 `[Authorize(Roles = ...)]`, which splits on commas.
@@ -95,6 +95,11 @@ extension registers: naming one in `[Authorize(Policy = ...)]` throws at request
   `[Authorize(Roles = SecurityRoles.UserAndUserRecovery)]`, as the library's controllers do.
 - The fallback applies only to endpoints with no authorization metadata. `[Authorize(Roles = ...)]`
   or `[Authorize(Policy = ...)]` on an endpoint replaces it.
+- A bare `[Authorize]` uses `DefaultPolicy`, which `InjectSecurityServices` sets to the
+  `FallbackPolicy` whenever one exists (`DefaultPolicyFollowsFallbackPolicy`, a post-configuration that
+  also overwrites a `DefaultPolicy` the host set). A bare `[Authorize]` is therefore redundant: remove
+  it. `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or `Policy` is bare too; its schemes are
+  added to the fallback's. Without a `FallbackPolicy`, ASP.NET's default (any authenticated user) stays.
 - `customer-portal` and `mass-alert` build their `FallbackPolicy` by hand with `AddAuthorizationCore`.
   That is valid; keep the authentication schemes on the `FallbackPolicy` (not only on
   `DefaultPolicy`), because the permission gate inherits only the fallback.
@@ -139,3 +144,8 @@ and why each failed (category `Cause.SecurityManagement.Core.Authentication.Auth
 It replaces any `IAuthorizationMiddlewareResultHandler` the application registered (a startup warning
 names the displaced type). Never set `IdentityModelEventSource.ShowPII = true` outside a debugging
 session: the logged reasons would then contain token material.
+
+The library writes no token value or validation code to its logs or exception messages. Refresh
+failure logs and the messages of `InvalidTokenException` and `InvalidTokenUserException` carry a short
+SHA-256 fingerprint instead (`InvalidTokenUserException.UserId` exposes the user id). Code that matched
+on those message texts must not expect the token any more; keep host logging to the same rule.
