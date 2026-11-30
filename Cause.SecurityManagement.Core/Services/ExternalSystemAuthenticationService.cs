@@ -2,15 +2,21 @@ using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Core.Repositories;
 using System;
 using System.Threading.Tasks;
+using Cause.SecurityManagement.Core.Authentication.Exceptions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Services
 {
     public class ExternalSystemAuthenticationService(
         IExternalSystemRepository repository,
         ITokenReader tokenReader,
-        ITokenGenerator generator)
+        ITokenGenerator generator,
+        ILogger<ExternalSystemAuthenticationService> logger = null)
         : IExternalSystemAuthenticationService
     {
+        private readonly ILogger<ExternalSystemAuthenticationService> logger = logger ?? NullLogger<ExternalSystemAuthenticationService>.Instance;
+
         public async Task<string> RefreshAccessTokenAsync(string token, string refreshToken)
         {
             var externalSystemId = GetIdFromExpiredToken(token);
@@ -18,9 +24,10 @@ namespace Cause.SecurityManagement.Core.Services
             var externalSystem = repository.GetById(externalSystemId);
 
             tokenReader.ThrowExceptionWhenTokenIsNotValid(refreshToken, externalSystemToken);
+            if (externalSystem == null)
+                throw new InvalidTokenUserException(token, refreshToken, externalSystemId.ToString());
 
             var newAccessToken = generator.GenerateAccessToken(externalSystem.Id.ToString(), externalSystem.Name, SecurityRoles.ExternalSystem);
-            // ReSharper disable once PossibleNullReferenceException
             externalSystemToken.AccessToken = newAccessToken;
             await repository.SaveChangesAsync();
 
@@ -29,7 +36,10 @@ namespace Cause.SecurityManagement.Core.Services
 
         public (ExternalSystemToken token, ExternalSystem system) Login(string secretApiKey)
         {
-            var externalSystemFound = repository.GetByApiKey(secretApiKey);
+            if (string.IsNullOrWhiteSpace(secretApiKey))
+                return (null, null);
+
+            var externalSystemFound = FindByApiKey(secretApiKey);
             if (externalSystemFound != null)
             {
                 var accessToken = generator.GenerateAccessToken(externalSystemFound.Id.ToString(), externalSystemFound.Name, SecurityRoles.ExternalSystem);
@@ -40,6 +50,19 @@ namespace Cause.SecurityManagement.Core.Services
             }
 
             return (null, null);
+        }
+
+        private ExternalSystem FindByApiKey(string secretApiKey)
+        {
+            try
+            {
+                return repository.GetByApiKey(secretApiKey);
+            }
+            catch (DuplicateApiKeyException exception)
+            {
+                logger.LogWarning("Several active external systems share the same API key. Login refused. External system ids: {ExternalSystemIds}.", string.Join(", ", exception.ExternalSystemIds));
+                return null;
+            }
         }
 
         private ExternalSystemToken GenerateExternalSystemToken(string accessToken, string refreshToken, ExternalSystem externalSystemFound)

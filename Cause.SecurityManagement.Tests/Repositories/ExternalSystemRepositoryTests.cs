@@ -192,5 +192,54 @@ namespace Cause.SecurityManagement.Tests.Repositories
         {
             public ISecurityContext<TestExternalSystemUser> GetContext() => context;
         }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   ")]
+        public void BlankApiKey_WhenGettingByApiKey_ShouldReturnNullEvenWhenASystemHasAnEmptyApiKey(string blankApiKey)
+        {
+            context.ExternalSystems.Add(new ExternalSystem
+            {
+                ApiKey = "",
+                IsActive = true,
+                AuthenticationType = ExternalSystemAuthenticationType.Token
+            });
+            context.SaveChanges();
+
+            var externalSystem = repository.GetByApiKey(blankApiKey);
+
+            externalSystem.Should().BeNull();
+        }
+
+        [Test]
+        public void TwoActiveTokenBoundSystemsWithSameApiKey_GetByApiKey_ShouldThrowDuplicateApiKeyExceptionNamingTheSystemIds()
+        {
+            var apiKey = "some-api-key";
+            var firstExternalSystem = new ExternalSystem { ApiKey = apiKey, IsActive = true, AuthenticationType = ExternalSystemAuthenticationType.Token };
+            var secondExternalSystem = new ExternalSystem { ApiKey = apiKey, IsActive = true, AuthenticationType = ExternalSystemAuthenticationType.Token };
+            context.ExternalSystems.AddRange(firstExternalSystem, secondExternalSystem);
+            context.SaveChanges();
+
+            var act = () => repository.GetByApiKey(apiKey);
+
+            var exception = act.Should().Throw<DuplicateApiKeyException>().Which;
+            exception.ExternalSystemIds.Should().BeEquivalentTo([firstExternalSystem.Id, secondExternalSystem.Id]);
+            exception.Message.Should().NotContain(apiKey);
+        }
+
+        [Test]
+        public void OneActiveAndOneInactiveTokenBoundSystemWithSameApiKey_GetByApiKey_ShouldReturnActiveSystem()
+        {
+            var apiKey = "some-api-key";
+            var activeExternalSystem = new ExternalSystem { ApiKey = apiKey, IsActive = true, AuthenticationType = ExternalSystemAuthenticationType.Token };
+            context.ExternalSystems.AddRange(
+                activeExternalSystem,
+                new ExternalSystem { ApiKey = apiKey, IsActive = false, AuthenticationType = ExternalSystemAuthenticationType.Token });
+            context.SaveChanges();
+
+            var externalSystem = repository.GetByApiKey(apiKey);
+
+            externalSystem.Should().BeSameAs(activeExternalSystem);
+        }
     }
 }

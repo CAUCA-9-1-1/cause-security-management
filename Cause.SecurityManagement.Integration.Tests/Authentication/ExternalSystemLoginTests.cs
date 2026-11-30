@@ -97,4 +97,44 @@ public class ExternalSystemLoginTests : IntegrationTestBase
 
         await act.Should().ThrowAsync<Exception>();
     }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    public void BlankApiKey_WhenLoggingIn_ReturnsNullTupleAndDoesNotMatchASystemWithAnEmptyApiKey(string? blankApiKey)
+    {
+        NewSystem().WithApiKey("").Build();
+
+        var (token, system) = _authService.Login(blankApiKey!);
+
+        token.Should().BeNull();
+        system.Should().BeNull();
+    }
+
+    [Test]
+    public void TwoActiveSystemsSharingTheApiKey_WhenLoggingIn_ReturnsNullTuple()
+    {
+        var sharedApiKey = Guid.NewGuid().ToString();
+        NewSystem().WithApiKey(sharedApiKey).Build();
+        NewSystem().WithApiKey(sharedApiKey).Build();
+
+        var (token, system) = _authService.Login(sharedApiKey);
+
+        token.Should().BeNull();
+        system.Should().BeNull();
+    }
+
+    [Test]
+    public async Task InactivatedSystem_WhenRefreshing_ThrowsInvalidTokenUserException()
+    {
+        var builder = NewSystem();
+        var externalSystem = builder.Build();
+        var (loginToken, _) = _authService.Login(builder.ApiKey);
+        externalSystem.IsActive = false;
+        Context.SaveChanges();
+
+        var act = () => _authService.RefreshAccessTokenAsync(loginToken!.AccessToken, loginToken.RefreshToken);
+
+        await act.Should().ThrowAsync<InvalidTokenUserException>();
+    }
 }

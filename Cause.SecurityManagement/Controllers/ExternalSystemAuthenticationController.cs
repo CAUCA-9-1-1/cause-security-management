@@ -52,6 +52,11 @@ public class ExternalSystemAuthenticationController(
             logger.LogWarning(exception, "Could not refresh external system's access token. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(tokens.RefreshToken));
             HttpContext.Response.Headers.Append("Token-Invalid", "true");
         }
+        catch (InvalidTokenUserException exception)
+        {
+            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system. External system id: {ExternalSystemId}.", exception.UserId);
+            HttpContext.Response.Headers.Append("Token-Invalid", "true");
+        }
         catch (SecurityTokenExpiredException)
         {
             HttpContext.Response.Headers.Append("Refresh-Token-Expired", "true");

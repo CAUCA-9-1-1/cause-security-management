@@ -1,4 +1,6 @@
-﻿using Cause.SecurityManagement.Controllers;
+﻿using System;
+using System.Threading.Tasks;
+using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
@@ -7,6 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Tests.Controllers;
@@ -98,5 +101,19 @@ public class ExternalSystemAuthenticationControllerTests
     {
         var httpContext = new DefaultHttpContext();
         httpContext.Request.Headers["Authorization"] = value;
+    }
+
+    [Test]
+    public async Task UnknownOrInactiveSystem_WhenRefreshingForExternalSystem_ShouldReturnUnauthorizeAndFlagTheTokenAsInvalid()
+    {
+        var systemId = Guid.NewGuid().ToString();
+        externalSystemAuthenticationService.RefreshAccessTokenAsync("access", "refresh")
+            .ThrowsAsync(new InvalidTokenUserException("access", "refresh", systemId));
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+
+        var result = await controller.RefreshForExternalSystemAsync(new TokenRefreshResult { AccessToken = "access", RefreshToken = "refresh" });
+
+        result.Should().BeOfType<UnauthorizedResult>();
+        controller.HttpContext.Response.Headers.Should().ContainKey("Token-Invalid");
     }
 }

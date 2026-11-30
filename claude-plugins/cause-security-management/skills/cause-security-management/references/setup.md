@@ -118,7 +118,8 @@ app.UseAuthorization();
   `KeycloakConfigurationController` and `MeController`. `ExternalSystemAuthenticationController` adds
   **anonymous** external-system logon and refresh endpoints (and the legacy aliases
   `/api/Authentication/LogonForExternalSystem` and `/RefreshForExternalSystem`) to every MVC host,
-  whether or not it has external systems. The abstract `Base*Controller` classes are only activated by
+  whether or not it has external systems. A blank API key, a key shared by several active systems, and
+  the refresh of a removed or inactive system all answer 401. The abstract `Base*Controller` classes are only activated by
   a subclass in the application.
 - Do not add `MvcOptionsExtensions.AskForAuthorizationByDefault` to a new API. Under endpoint routing,
   MVC does not turn `[Authorize]` attributes into filters, so this global `RegularUser` filter always

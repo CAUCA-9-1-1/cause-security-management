@@ -1,4 +1,7 @@
-﻿using Cause.SecurityManagement.Models;
+﻿using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Core;
 
 using Cause.SecurityManagement.Core.Repositories;
@@ -8,6 +11,9 @@ using Cause.SecurityManagement.Core.Services;
 using AwesomeAssertions;
 
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+using Cause.SecurityManagement.Core.Authentication.Exceptions;
+using Microsoft.Extensions.Logging;
 
 using NUnit.Framework;
 
@@ -62,6 +68,69 @@ namespace Cause.SecurityManagement.Tests.Services
             token.IdExternalSystem.Should().Be(someExternalSystem.Id);
             system.Should().Be(someExternalSystem);
             repository.Received(1).AddToken(Arg.Is<ExternalSystemToken>(systemToken => systemToken.IdExternalSystem == someExternalSystem.Id && systemToken.AccessToken == someAccessToken && systemToken.RefreshToken == someRefreshToken));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("   ")]
+        public void BlankApiKey_WhenLoggingIn_ShouldNotBeSuccessfulWithoutQueryingTheRepository(string blankApiKey)
+        {
+            var (token, system) = service.Login(blankApiKey);
+
+            token.Should().BeNull();
+            system.Should().BeNull();
+            repository.DidNotReceive().GetByApiKey(Arg.Any<string>());
+            repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
+        }
+
+        [Test]
+        public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldNotBeSuccessfulAndLogTheSystemIdsWithoutTheKey()
+        {
+            var sharedApiKey = "shared-api-key-that-must-stay-private";
+            var firstSystemId = Guid.NewGuid();
+            var secondSystemId = Guid.NewGuid();
+            var logger = new CapturingLogger<ExternalSystemAuthenticationService>();
+            var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, logger);
+            repository.GetByApiKey(sharedApiKey).Throws(new DuplicateApiKeyException([firstSystemId, secondSystemId]));
+
+            var (token, system) = serviceWithLogger.Login(sharedApiKey);
+
+            token.Should().BeNull();
+            system.Should().BeNull();
+            repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
+            logger.WarningText.Should().Contain(firstSystemId.ToString()).And.Contain(secondSystemId.ToString());
+            logger.WarningText.Should().NotContain(sharedApiKey);
+        }
+
+        [Test]
+        public async Task UnknownOrInactiveSystem_WhenRefreshingAccessToken_ShouldThrowInvalidTokenUserException()
+        {
+            var systemId = Guid.NewGuid();
+            reader.GetSidFromExpiredToken("access").Returns(systemId.ToString());
+            repository.GetCurrentToken(systemId, "refresh").Returns(new ExternalSystemToken { RefreshToken = "refresh", IdExternalSystem = systemId });
+            repository.GetById(systemId).Returns((ExternalSystem)null);
+
+            var act = () => service.RefreshAccessTokenAsync("access", "refresh");
+
+            (await act.Should().ThrowAsync<InvalidTokenUserException>()).Which.UserId.Should().Be(systemId.ToString());
+            await repository.DidNotReceive().SaveChangesAsync();
+        }
+
+        private sealed class CapturingLogger<T> : ILogger<T>
+        {
+            private readonly List<string> warnings = [];
+
+            public string WarningText => string.Join(Environment.NewLine, warnings);
+
+            public IDisposable BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+            {
+                if (logLevel == LogLevel.Warning)
+                    warnings.Add(formatter(state, exception));
+            }
         }
     }
 }

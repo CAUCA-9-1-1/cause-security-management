@@ -32,6 +32,11 @@ public class ExternalSystemRefreshEndpoint
             logger.LogWarning(exception, "Could not refresh external system's access token. Refresh token fingerprint: {RefreshTokenFingerprint}.", TokenFingerprint.Of(body.RefreshToken));
             httpContext.Response.Headers.Append("Token-Invalid", "true");
         }
+        catch (InvalidTokenUserException exception)
+        {
+            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system. External system id: {ExternalSystemId}.", exception.UserId);
+            httpContext.Response.Headers.Append("Token-Invalid", "true");
+        }
         catch (SecurityTokenExpiredException)
         {
             httpContext.Response.Headers.Append("Refresh-Token-Expired", "true");

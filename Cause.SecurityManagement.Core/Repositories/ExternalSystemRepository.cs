@@ -25,9 +25,21 @@ namespace Cause.SecurityManagement.Core.Repositories
 
         public ExternalSystem GetByApiKey(string apiKey)
         {
-            return context.ExternalSystems
-                .SingleOrDefault(externalSystem => externalSystem.ApiKey == apiKey && externalSystem.IsActive
-                    && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token);
+            if (string.IsNullOrWhiteSpace(apiKey))
+                return null;
+
+            var matchingExternalSystems = context.ExternalSystems
+                .Where(externalSystem => externalSystem.ApiKey == apiKey && externalSystem.IsActive
+                    && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .OrderBy(externalSystem => externalSystem.Id)
+                .ToList();
+
+            if (matchingExternalSystems.Count > 1)
+            {
+                throw new DuplicateApiKeyException(matchingExternalSystems.Select(externalSystem => externalSystem.Id));
+            }
+
+            return matchingExternalSystems.FirstOrDefault();
         }
 
         public ExternalSystem GetByCertificateSubject(string certificateSubject)

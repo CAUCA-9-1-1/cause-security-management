@@ -80,6 +80,7 @@ public class ExternalSystemRefreshEndpointTests
             yield return new TestCaseData(new InvalidTokenException("x", new Exception()), "Token-Invalid");
             yield return new TestCaseData(new SecurityTokenExpiredException(), "Refresh-Token-Expired");
             yield return new TestCaseData(new SecurityTokenException(), "Token-Invalid");
+            yield return new TestCaseData(new InvalidTokenUserException("at", "rt", Guid.NewGuid().ToString()), "Token-Invalid");
         }
     }
 
