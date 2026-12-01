@@ -17,6 +17,14 @@
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageTags>Cause Security Management AspNetCore Http Controllers Cauca</PackageTags>
     <PackageReleaseNotes>
+11.1.0-preview1 - Pre-release for validation in a few applications before 11.1.0. Breaking changes, all
+described in the README sections "Breaking changes": user and group management now asks the host
+through abstract hooks; password change requires the current password and ends other sessions;
+login no longer accepts stored hashes; a bare [Authorize] follows the FallbackPolicy; temporary
+tokens are single-use; external system login rejects blank and shared API keys; login, MFA codes
+and account recovery are limited (429 with Retry-After, 8-digit recovery codes) and hosts behind a
+proxy must process forwarded headers. All published packages must be upgraded together.
+
 11.0.0 - Adds .NET 11 support. The packages now target both net10.0 and net11.0. There is no API
 or behavior change in this release: it carries the same code as 10.10.0.
 
@@ -38,9 +46,9 @@ Microsoft.AspNetCore.Authentication.JwtBearer and Cause.Core.DataLayerExtensions
 All published packages must be upgraded together. See
 docs/adr/records/2026-11-23-multi-target-frameworks-and-central-package-management.md.
     </PackageReleaseNotes>
-    <Version>11.0.0</Version>
-    <AssemblyVersion>11.0.0</AssemblyVersion>
-    <FileVersion>11.0.0</FileVersion>
+    <Version>11.1.0-preview1</Version>
+    <AssemblyVersion>11.1.0</AssemblyVersion>
+    <FileVersion>11.1.0</FileVersion>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

@@ -4,16 +4,24 @@
 	  <IsPackable>true</IsPackable>
 	  <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Configurations>Debug;Release;NuGet</Configurations>
-    <Version>11.0.0</Version>
+    <Version>11.1.0-preview1</Version>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 	  <RepositoryUrl>https://github.com/CAUCA-9-1-1/cause-security-management</RepositoryUrl>
 	  <PackageProjectUrl>https://github.com/CAUCA-9-1-1/cause-security-management</PackageProjectUrl>
-    <AssemblyVersion>11.0.0</AssemblyVersion>
-    <FileVersion>11.0.0</FileVersion>
+    <AssemblyVersion>11.1.0</AssemblyVersion>
+    <FileVersion>11.1.0</FileVersion>
     <Authors>Fred Catellier-Poulin, Michael Jolin, Claudine Gagnon</Authors>
     <Description>Base models for the Cause.SecurityManagement's library.</Description>
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageReleaseNotes>
+11.1.0-preview1 - Pre-release for validation in a few applications before 11.1.0. Breaking changes, all
+described in the README sections "Breaking changes": user and group management now asks the host
+through abstract hooks; password change requires the current password and ends other sessions;
+login no longer accepts stored hashes; a bare [Authorize] follows the FallbackPolicy; temporary
+tokens are single-use; external system login rejects blank and shared API keys; login, MFA codes
+and account recovery are limited (429 with Retry-After, 8-digit recovery codes) and hosts behind a
+proxy must process forwarded headers. All published packages must be upgraded together.
+
 11.0.0 - Adds .NET 11 support. The packages now target both net10.0 and net11.0. There is no API
 or behavior change in this release: it carries the same code as 10.10.0.
 
