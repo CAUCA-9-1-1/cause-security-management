@@ -97,12 +97,13 @@ or review.
   only `DeleteUser`, `POST password`, `UserNameAlreadyExist` and `EmailIsAlreadyInUse`.
 - Without an attribute, a management endpoint is protected only by the `FallbackPolicy`. Put a
   permission attribute on every management subclass (`GroupManagement`, `PermissionManagement`,
-  `UserSearch`, `GroupList`, `UserEdition`, `UserPermissionDetails`, `UserList`): `PermissionManagement`
+  `UserSearch`, `GroupList`, `UserEdition`, `UserPermissionDetails`, `UserList`): On MVC, `PermissionManagement`
   and `UserSearch` have no other protection.
 - Implement the abstract hooks with a real check, never an unconditional `true`: `CanManageGroupAsync`,
   `CanGrantPermissionsAsync`, `CanChangeMembershipAsync`, `CanEditUserAsync`, `CanGrantGroupsAsync`,
   `CanViewPermissionsForUserAsync`, `CanDeactivateUser`. A Wolverine host registers its own
-  `IGroupManagementAuthorizer`.
+  `IGroupManagementAuthorizer`, whose `CanAccessGroupManagementAsync` is the screen-level gate of every
+  Wolverine management endpoint, `/UserSearch` and `/PermissionManagement` included.
 - An empty `RequiredPermissionForAllGroupsAccess` grants all-groups access to nobody. Configure it
   wherever all-groups access is expected.
 

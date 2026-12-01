@@ -53,14 +53,16 @@ OData group feed stays the host's responsibility, as with MVC.
 - The group endpoints (`GET` and `DELETE /GroupManagement/{groupId:guid}`, `POST /GroupManagement`,
   `GET /GroupManagement/name-availability`) take an `IGroupManagementAuthorizer`
   (`Cause.SecurityManagement.Core.Services.Management`) with the same three methods and call order as
-  the MVC hooks (see [management-controllers.md](management-controllers.md)). The library registers
-  no implementation: register your own, or the endpoints fail to resolve.
+  the MVC hooks (see [management-controllers.md](management-controllers.md)). A fourth method,
+  `CanAccessGroupManagementAsync`, is the screen-level check an MVC host puts in a permission attribute:
+  every management endpoint, `/UserSearch` and `/PermissionManagement` included, asks it first (403 when
+  refused). These endpoints also require the `RegularUser` or `Administrator` role (401 without a session). The library registers no
+  implementation: register your own, or the endpoints fail to resolve.
 
   ```csharp
   builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
   ```
-- `/UserSearch` and `/PermissionManagement` carry no authorization metadata and have no authorizer:
-  only the `FallbackPolicy` protects them, and every principal it admits can call them.
+- `GET /api/Me` comes from the ExternalSystem assembly only, so it is registered once.
 - `/api/Authentication/PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery`, with the
   same single-use token rule as MVC.
 

@@ -16,7 +16,7 @@ and passes the request `CancellationToken` down to EF Core.
    [permission-gate.md](permission-gate.md)). The base controllers carry no authorization metadata:
    without an attribute, every caller the `FallbackPolicy` admits reaches the endpoint.
    `PermissionManagement`, `UserSearch` and the OData feeds have no hooks, so the attribute is their
-   only protection.
+   only protection (the Wolverine endpoints ask `IGroupManagementAuthorizer.CanAccessGroupManagementAsync`).
 2. **Which rows this caller may act on** — the abstract `Can…` hooks. They are abstract on purpose
    (ADR `2026-11-26-host-owned-authorization-hooks-on-management-endpoints`, which supersedes
    `2026-08-24`): forgetting them is a build error, not a data leak. Implement them with a real scope
