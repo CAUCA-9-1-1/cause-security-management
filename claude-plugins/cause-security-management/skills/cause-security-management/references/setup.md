@@ -122,18 +122,24 @@ app.UseAuthorization();
   answer 401; an API key shared by several active systems answers 500 and logs an error with their ids. The abstract `Base*Controller` classes are only activated by
   a subclass in the application.
 - Login, MFA and account recovery are limited in memory, per process (limits multiply by the number of
-  replicas): `Logon` is locked 15 minutes after 5 failures per user name and client address,
+  replicas): after 5 failed logons in 15 minutes for a user name (compared on letters and digits only,
+  accents and case folded), `Logon` slows that user name down: next attempt after 30 s, then 1, 2, 4 and
+  at most 5 minutes between attempts; a success clears it and it ends 15 minutes after the last attempt.
+  A user name that fails again within the following hour gets a single free attempt and resumes at the
+  last interval. There is no hard lock, but a caller who keeps trying can keep that user from logging in,
+  so alert on the slowdown warning and on the 10-failures-per-hour signal.
   `RecoverAccount` allows 2 requests per 10 minutes per user name or email (answered before the account
   lookup, so unknown accounts behave the same), `RecoverAccountValidation` 10 per 10 minutes, the MFA
   resend 2 per 10 minutes; beyond that they answer 429 with `Retry-After`. A code is deleted after 5 failed
   attempts, a user gets at most 10 failures per hour per code type, and at most 5 codes are issued per
   5 minutes. Recovery codes have 8 digits, MFA codes 6. Clients should handle 429.
-- Behind a reverse proxy, call `app.UseForwardedHeaders(...)` early, with `KnownIPNetworks`
-  (`KnownNetworks` before .NET 10) or `KnownProxies` limited to the proxy and `ForwardLimit` 1, and do not
-  let an internet-facing proxy trust a client-supplied `X-Forwarded-For`. Without it every client shares
-  the proxy address and the `Logon` lock applies per user name, so anyone can lock a user out; the library
-  logs an error once when it sees an internal address with an `X-Forwarded-For` header. Add an nginx
-  per-IP rate limit on the authentication routes as the outer layer.
+- `UseLogonLockByClientAddress()` adds a 15-minute lock per user name and client address. Turn it on
+  only when the API sees real client addresses: call `app.UseForwardedHeaders(...)` early, with
+  `KnownIPNetworks` (`KnownNetworks` before .NET 10) or `KnownProxies` limited to the proxy and the right
+  `ForwardLimit`, never let an internet-facing proxy trust a client-supplied `X-Forwarded-For`, and check
+  in the ingress logs that clients do not all share one address. Behind an ingress that rewrites the
+  source address, the lock would apply per user name and let anyone lock a user out; the library logs an
+  error once when the lock is on and it sees an internal address with an `X-Forwarded-For` header.
 - Do not add `MvcOptionsExtensions.AskForAuthorizationByDefault` to a new API. Under endpoint routing,
   MVC does not turn `[Authorize]` attributes into filters, so this global `RegularUser` filter always
   runs and is combined (AND) with each endpoint's own requirement: a Keycloak Administrator, or a
@@ -154,6 +160,8 @@ app.UseAuthorization();
 | `UseCurrentPasswordValidationOnPasswordChange()` | A password change through `POST api/users/password` requires the current password. It is the default |
 | `DisableCurrentPasswordValidationOnPasswordChange()` | Turns that validation off. Setting the static property before `InjectSecurityServices` has no effect |
 | `DisableAuthenticationThrottling()` | Turns off the request limits (429 + `Retry-After`) on `Logon`, `RecoverAccount`, `RecoverAccountValidation` and the MFA code resend. The per-code limits and the issuance cap stay on |
+| `DisableLogonThrottling()` | Turns off only the `Logon` slowdown and the optional client-address lock; the other request limits stay on |
+| `UseLogonLockByClientAddress()` | Adds the 15-minute lock per user name and client address on `Logon`. Only for an API that sees real client addresses |
 | `UseCustomAuthenticationScheme(scheme)` | Changes the `AuthorizationType` returned in `LoginResult` (default `Bearer`) and the second scheme of `apicertificatepolicy`. It changes no `AddAuthorizationFor*` policy |
 | `SendEmailWhenUserAreBeingModified<T>()` | `IEmailForUserModificationSender` |
 | `ManageDeviceWhenCreatingRegularUser<T>()` | `IDeviceManager` |
