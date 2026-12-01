@@ -15,7 +15,8 @@ public static class WolverineServiceCollectionExtensions
     /// </summary>
     /// <remarks>
     /// The group endpoints (<c>GET</c>, <c>POST</c> and <c>DELETE</c> on <c>/GroupManagement</c>) ask the
-    /// host who may manage a group through <c>IGroupManagementAuthorizer</c>. The library registers no
+    /// host who may manage a group through <c>IGroupManagementAuthorizer</c>, which also gates
+    /// <c>/UserSearch</c> and <c>/PermissionManagement</c> through <c>CanAccessGroupManagementAsync</c>. The library registers no
     /// implementation: register your own, for example
     /// <c>builder.Services.AddScoped&lt;IGroupManagementAuthorizer, MyGroupManagementAuthorizer&gt;()</c>.
     /// The endpoints take the authorizer as a parameter, so a host without a registration gets a

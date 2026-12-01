@@ -285,13 +285,14 @@ A bare `[Authorize]` is unnecessary with a `FallbackPolicy`: remove it and let t
     - `POST` answers 400 with an error on `Name` ("Another group already uses this name.") when another group already uses the name, before any hook other than `CanManageGroupAsync` runs and with nothing written.
     - Groups that already share a name keep working for reads, but one of them must be renamed before such a group can be saved again, because the save rule applies to every save, not only to creations.
     - There is no unique index on the group name column: two concurrent creations with the same name can both succeed, so the check is a guard against honest mistakes rather than a database guarantee.
-- Wolverine hosts: `GetGroupEndpoint`, `DeleteGroupEndpoint`, `SaveGroupEndpoint` and `GetGroupNameAvailabilityEndpoint` apply the same rules through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), which has the same three methods with the same arguments. The library registers no implementation, so register your own:
+- Wolverine hosts: `GetGroupEndpoint`, `DeleteGroupEndpoint`, `SaveGroupEndpoint` and `GetGroupNameAvailabilityEndpoint` apply the same rules through `IGroupManagementAuthorizer` (`Cause.SecurityManagement.Core.Services.Management`), which has the same three methods with the same arguments, plus `CanAccessGroupManagementAsync` (below). The library registers no implementation, so register your own:
   ```csharp
   builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
   ```
+- `IGroupManagementAuthorizer` has a fourth member, `CanAccessGroupManagementAsync(CancellationToken)`: the screen-level question that an MVC host answers with a permission attribute. Every Wolverine management endpoint (`/GroupManagement` routes, `POST /UserSearch`, `GET /PermissionManagement`) asks it first and answers `403` when it returns `false`; `CanManageGroupAsync` and the other members keep answering row-level questions. Existing implementations must add it; the library provides no default. These endpoints also require the `RegularUser` or `Administrator` role, so a caller without a session gets `401` before host code runs.
 - `RequiredPermissionForAllGroupsAccess` is now required for all-groups access; an empty value grants it to nobody. In the library it controls `UserManagementService.UpdateUserGroup`, which silently skips removing a user from a group the caller cannot access (all-groups permission or `AssignableByAllUsers`), and `IUserGroupPermissionService`, which host code may call. `GroupManagement` relies on the hooks above, not on this setting. Configure it in every environment that used the empty value (see `appsettings.json` above).
 - The legacy `Controllers.BaseGroupManagementController` (`api/groups`) and `Controllers.BasePermissionManagementController` (`api/permissions`) were removed, together with `IGroupManagementService`, `BaseGroupManagementService`, `IPermissionManagementService` and `BasePermissionManagementService<TUser>` and their registrations. Replace them with `Management.BaseGroupManagementController` (`GroupManagement`, `IGroupManagementApiService`) and `Management.BasePermissionManagementController` (`PermissionManagement`, `IPermissionCatalogService`); the routes and payloads differ, so update your clients.
-- Gate `GroupManagement`, `PermissionManagement`, `UserSearch` and `GroupList` with a permission attribute (`[UserWithPermission(...)]` or `[AdministratorOrUserWithPermission(...)]`) on your subclasses. The hooks answer row-level questions; they do not replace the screen-level gate. `PermissionManagement` and `UserSearch` have no hooks, so the attribute is their only protection.
+- Gate `GroupManagement`, `PermissionManagement`, `UserSearch` and `GroupList` with a permission attribute (`[UserWithPermission(...)]` or `[AdministratorOrUserWithPermission(...)]`) on your subclasses. The hooks answer row-level questions; they do not replace the screen-level gate. On MVC, `PermissionManagement` and `UserSearch` have no hooks, so the attribute is their only protection.
 
 ### Startup.cs
 You first need to inject security services  in `ConfigureServices`.  In this example, the authentication will be done using the same database as the main context:
@@ -790,9 +791,14 @@ builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthoriz
 The endpoints take the authorizer as a parameter, so a missing registration fails before the
 endpoint body runs: at code generation (at startup in Static mode, on first use in Dynamic mode), or as
 a per-request error under a service-location policy that allows it. It is never a skipped check. The
-three methods, and when each one is called, are described under
+first three methods, and when each one is called, are described under
 [Breaking changes: group management](#breaking-changes-group-management). Never implement them as an
 unconditional `true`.
+
+Every Wolverine management endpoint, `POST /UserSearch` and `GET /PermissionManagement` included, first asks
+`IGroupManagementAuthorizer.CanAccessGroupManagementAsync` and answers `403` when it returns `false`,
+before any service is called. They also require the `RegularUser` or `Administrator` role. `GET /api/Me` is registered once, from the
+`Cause.SecurityManagement.Wolverine.ExternalSystem` assembly that `AddSecurityManagementHandlers()` already includes.
 
 ### 3. Map Wolverine HTTP endpoints
 
@@ -861,13 +867,13 @@ All routes mirror the ones provided by `Cause.SecurityManagement` so existing cl
 | `POST` | `/api/ExternalSystemAuthentication/Refresh` | Anonymous | External system token refresh |
 | `POST` | `/api/Authentication/RefreshForExternalSystem` | Anonymous | Legacy alias |
 | `GET`  | `/api/KeycloakConfiguration` | Anonymous | Returns Keycloak config for web clients |
-| `GET`  | `/api/Me` | `RegularUser / Administrator / Console` | Returns current user claims |
-| `DELETE` | `/GroupManagement/{groupId:guid}` | Authenticated + `IGroupManagementAuthorizer` | Delete a group and its dependents (`403` when refused) |
-| `POST` | `/GroupManagement` | Authenticated + `IGroupManagementAuthorizer` | Upsert a group, its permissions and membership (`403` when refused) |
-| `GET`  | `/GroupManagement/{groupId:guid}` | Authenticated + `IGroupManagementAuthorizer` | Full group payload (`403` when refused) |
-| `GET`  | `/GroupManagement/name-availability` | Authenticated + `IGroupManagementAuthorizer` | Whether a group name is free, `groupId` required (`400` when missing, `403` when refused) |
-| `POST` | `/UserSearch` | Authenticated | Paged active-user search (group member selection) |
-| `GET`  | `/PermissionManagement` | Authenticated | Assignable module-permission catalog |
+| `GET`  | `/api/Me` | `RegularUser / Administrator / Console / ExternalSystem` | Returns current user claims (registered once, from the ExternalSystem assembly) |
+| `DELETE` | `/GroupManagement/{groupId:guid}` | `RegularUser / Administrator` + `IGroupManagementAuthorizer` | Delete a group and its dependents (`403` when refused) |
+| `POST` | `/GroupManagement` | `RegularUser / Administrator` + `IGroupManagementAuthorizer` | Upsert a group, its permissions and membership (`403` when refused) |
+| `GET`  | `/GroupManagement/{groupId:guid}` | `RegularUser / Administrator` + `IGroupManagementAuthorizer` | Full group payload (`403` when refused) |
+| `GET`  | `/GroupManagement/name-availability` | `RegularUser / Administrator` + `IGroupManagementAuthorizer` | Whether a group name is free, `groupId` required (`400` when missing, `403` when refused) |
+| `POST` | `/UserSearch` | `RegularUser / Administrator` + `IGroupManagementAuthorizer.CanAccessGroupManagementAsync` | Paged active-user search for group member selection (`403` when refused) |
+| `GET`  | `/PermissionManagement` | `RegularUser / Administrator` + `IGroupManagementAuthorizer.CanAccessGroupManagementAsync` | Assignable module-permission catalog (`403` when refused) |
 
 The group & permission management endpoints mirror the routes of the MVC package (see
 [Group & Permission Management API](#group--permission-management-api)) and reuse the same
@@ -944,8 +950,6 @@ Features/
     Refresh.cs
   Keycloak/
     GetConfiguration.cs
-  Me/
-    GetCurrentUser.cs
   Sagas/
     Login/
       LoginMessages.cs       ← StartUserLogin, ResendLoginCode, VerifyLoginCode

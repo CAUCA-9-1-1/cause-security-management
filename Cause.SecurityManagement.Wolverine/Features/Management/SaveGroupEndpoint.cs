@@ -1,3 +1,4 @@
+using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using FluentValidation;
@@ -12,6 +13,7 @@ public class SaveGroupEndpoint
     private const string DuplicateNameMessage = "Another group already uses this name.";
 
     [WolverinePost("/GroupManagement")]
+    [AuthorizeForUserAndAdministratorRoles]
     public static async Task<IResult> Handle(
         GroupDto group,
         IGroupManagementApiService groupService,
@@ -19,6 +21,9 @@ public class SaveGroupEndpoint
         IValidator<GroupDto> validator,
         CancellationToken cancellationToken)
     {
+        if (!await authorizer.CanAccessGroupManagementAsync(cancellationToken))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
         var validation = await validator.ValidateAsync(group, cancellationToken);
         if (!validation.IsValid)
             return Results.ValidationProblem(validation.ToDictionary());

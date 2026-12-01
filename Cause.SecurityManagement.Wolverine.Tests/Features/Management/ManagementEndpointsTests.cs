@@ -1,4 +1,5 @@
 using AwesomeAssertions;
+using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using Cause.SecurityManagement.Wolverine.Features.Management;
@@ -26,6 +27,7 @@ public class ManagementEndpointsTests
         authorizer = Substitute.For<IGroupManagementAuthorizer>();
         authorizer.CanGrantPermissionsAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
         authorizer.CanChangeMembershipAsync(Arg.Any<GroupChanges>(), Arg.Any<CancellationToken>()).Returns(true);
+        authorizer.CanAccessGroupManagementAsync(Arg.Any<CancellationToken>()).Returns(true);
         groupService = Substitute.For<IGroupManagementApiService>();
         groupService.GroupExistsAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(true);
         groupService.IsGroupNameAvailableAsync(Arg.Any<string>(), Arg.Any<Guid?>(), Arg.Any<CancellationToken>()).Returns(true);
@@ -490,9 +492,31 @@ public class ManagementEndpointsTests
         var searchResult = new UserSearchResultDto { Items = new List<UserForGroupDto>(), TotalCount = 0 };
         userSearchService.SearchUsersAsync(request, Arg.Any<CancellationToken>()).Returns(searchResult);
 
-        var result = await SearchUsersEndpoint.Handle(request, userSearchService, CancellationToken.None);
+        var result = await SearchUsersEndpoint.Handle(request, userSearchService, authorizer, CancellationToken.None);
 
         result.Should().BeOfType<Ok<UserSearchResultDto>>().Which.Value.Should().Be(searchResult);
+    }
+
+    [Test]
+    public async Task WhenCallerMayNotAccessGroupManagement_SearchUsers_ShouldReturnForbiddenWithoutSearching()
+    {
+        authorizer.CanAccessGroupManagementAsync(Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await SearchUsersEndpoint.Handle(new UserSearchRequestDto { Query = "ada" }, userSearchService, authorizer, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status403Forbidden);
+        await userSearchService.DidNotReceive().SearchUsersAsync(Arg.Any<UserSearchRequestDto>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WhenCallerMayNotAccessGroupManagement_GetPermissionCatalog_ShouldReturnForbiddenWithoutReadingTheCatalog()
+    {
+        authorizer.CanAccessGroupManagementAsync(Arg.Any<CancellationToken>()).Returns(false);
+
+        var result = await GetPermissionCatalogEndpoint.Handle(permissionService, authorizer, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status403Forbidden);
+        await permissionService.DidNotReceive().GetPermissionsAsync(Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -504,9 +528,42 @@ public class ManagementEndpointsTests
         };
         permissionService.GetPermissionsAsync(Arg.Any<CancellationToken>()).Returns(catalog);
 
-        var result = await GetPermissionCatalogEndpoint.Handle(permissionService, CancellationToken.None);
+        var result = await GetPermissionCatalogEndpoint.Handle(permissionService, authorizer, CancellationToken.None);
 
         result.Should().BeOfType<Ok<List<PermissionDto>>>().Which.Value.Should().BeEquivalentTo(catalog);
+    }
+
+    [Test]
+    public async Task WhenCallerMayNotAccessGroupManagement_GroupEndpoints_ShouldReturnForbiddenWithoutReadingGroups()
+    {
+        authorizer.CanAccessGroupManagementAsync(Arg.Any<CancellationToken>()).Returns(false);
+        var groupId = Guid.NewGuid();
+        var group = new GroupDto { Id = groupId, Name = "Dispatchers" };
+
+        IResult[] results =
+        [
+            await GetGroupEndpoint.Handle(groupId, groupService, authorizer, CancellationToken.None),
+            await DeleteGroupEndpoint.Handle(groupId, groupService, authorizer, CancellationToken.None),
+            await SaveGroupEndpoint.Handle(group, groupService, authorizer, validator, CancellationToken.None),
+            await GetGroupNameAvailabilityEndpoint.Handle("Dispatchers", groupId, groupService, authorizer, CancellationToken.None),
+        ];
+
+        results.Select(StatusCodeOf).Should().AllBeEquivalentTo(StatusCodes.Status403Forbidden);
+        groupService.ReceivedCalls().Should().BeEmpty();
+        await authorizer.DidNotReceive().CanManageGroupAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
+    }
+
+    [TestCase(typeof(GetGroupEndpoint))]
+    [TestCase(typeof(DeleteGroupEndpoint))]
+    [TestCase(typeof(SaveGroupEndpoint))]
+    [TestCase(typeof(GetGroupNameAvailabilityEndpoint))]
+    [TestCase(typeof(SearchUsersEndpoint))]
+    [TestCase(typeof(GetPermissionCatalogEndpoint))]
+    public void ManagementEndpoint_WhenInspected_ShouldRequireUserOrAdministratorRole(Type endpointType)
+    {
+        var handler = endpointType.GetMethod("Handle");
+
+        handler!.GetCustomAttributes(typeof(AuthorizeForUserAndAdministratorRolesAttribute), false).Should().ContainSingle();
     }
 
     private void ArrangeValidGroup(GroupDto group, GroupChanges changes, bool groupExists = true)
