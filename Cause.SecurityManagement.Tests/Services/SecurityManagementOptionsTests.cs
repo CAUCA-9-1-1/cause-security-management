@@ -25,6 +25,40 @@ public class SecurityManagementOptionsTests
     }
 
     [Test]
+    public void NewOptions_WhenCreated_ShouldEnableLogonThrottlingWithoutLockByClientAddress()
+    {
+        var options = new SecurityManagementOptions();
+        options.DisableLogonThrottling();
+        options.UseLogonLockByClientAddress();
+
+        _ = new SecurityManagementOptions();
+
+        SecurityManagementOptions.LogonThrottlingIsEnabled.Should().BeTrue();
+        SecurityManagementOptions.LogonLockByClientAddressIsEnabled.Should().BeFalse();
+    }
+
+    [Test]
+    public void Options_WhenDisablingLogonThrottling_ShouldKeepAuthenticationThrottlingOn()
+    {
+        var options = new SecurityManagementOptions();
+
+        options.DisableLogonThrottling();
+
+        SecurityManagementOptions.LogonThrottlingIsEnabled.Should().BeFalse();
+        SecurityManagementOptions.AuthenticationThrottlingIsEnabled.Should().BeTrue();
+    }
+
+    [Test]
+    public void Options_WhenUsingLogonLockByClientAddress_ShouldTurnTheLockOn()
+    {
+        var options = new SecurityManagementOptions();
+
+        options.UseLogonLockByClientAddress();
+
+        SecurityManagementOptions.LogonLockByClientAddressIsEnabled.Should().BeTrue();
+    }
+
+    [Test]
     public void Options_WhenDisablingAuthenticationThrottling_ShouldTurnThrottlingOff()
     {
         var options = new SecurityManagementOptions();

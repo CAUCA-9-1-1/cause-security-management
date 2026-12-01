@@ -20,7 +20,7 @@ public class LogonEndpoint
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [EndpointSummary("Authenticates a user and returns a login result with tokens")]
-    [EndpointDescription("After 5 failed logins within 15 minutes for the same user name and client address, that pair is refused for 15 minutes with 429 and a Retry-After header in seconds. A successful login clears the failures.")]
+    [EndpointDescription("After 5 failed logins within 15 minutes for a user name, the next attempt for that user name is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts get 429 with a Retry-After header giving the seconds until the next accepted attempt. A successful login, or 15 minutes without a failure, ends the slowdown. If the user name fails again within one hour after a slowdown ended, only one attempt is accepted before the slowdown resumes at the last interval reached. User names are compared on their letters and digits only, without case or accents. When the host enables the lock by client address, 5 failed logins within 15 minutes for the same user name and client address also refuse that pair for 15 minutes.")]
     public static async Task<IResult> HandleAsync(
         [FromHeader(Name = "auth")] string? authorizationHeader,
         LoginInformations? body,

@@ -21,6 +21,8 @@ public class SecurityManagementOptions
     internal static bool MultiFactorAuthenticationIsActivated { get; set; }
     public static bool ValidateCurrentPasswordOnPasswordChange { get; set; } = true;
     public static bool AuthenticationThrottlingIsEnabled { get; private set; } = true;
+    public static bool LogonThrottlingIsEnabled { get; private set; } = true;
+    public static bool LogonLockByClientAddressIsEnabled { get; private set; }
     public static string AuthenticationScheme { get; private set; } = JwtBearerDefaults.AuthenticationScheme;
 
     public SecurityManagementOptions()
@@ -28,6 +30,8 @@ public class SecurityManagementOptions
         MultiFactorAuthenticationIsActivated = false;
         ValidateCurrentPasswordOnPasswordChange = true;
         AuthenticationThrottlingIsEnabled = true;
+        LogonThrottlingIsEnabled = true;
+        LogonLockByClientAddressIsEnabled = false;
     }
 
     public void SetCustomUserManagementService<TUser, TService, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TImplementation>()
@@ -99,6 +103,16 @@ public class SecurityManagementOptions
     public void DisableAuthenticationThrottling()
     {
         AuthenticationThrottlingIsEnabled = false;
+    }
+
+    public void DisableLogonThrottling()
+    {
+        LogonThrottlingIsEnabled = false;
+    }
+
+    public void UseLogonLockByClientAddress()
+    {
+        LogonLockByClientAddressIsEnabled = true;
     }
 
     public void UseCustomAuthenticationScheme(string scheme)

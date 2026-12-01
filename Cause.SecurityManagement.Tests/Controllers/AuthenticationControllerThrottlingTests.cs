@@ -63,33 +63,33 @@ public class AuthenticationControllerThrottlingTests
     }
 
     [Test]
-    public async Task FiveFailedLogons_WhenLoggingOnAgainFromSameAddress_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
+    public async Task FiveFailedLogons_WhenLoggingOnAgainWithinThirtySeconds_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
     {
         await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(10));
         UseNewRequest();
 
         var result = await controller.Logon(null, someLogin);
 
-        ShouldBeTooManyRequests(result.Result, "900");
+        ShouldBeTooManyRequests(result.Result, "20");
         await userAuthenticator.Received(5).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
         throttleLogger.Warnings.Should().ContainSingle()
-            .Which.Should().Contain(SomeClientAddress.ToString()).And.NotContain(someLogin.UserName);
+            .Which.Should().Contain("slowed down").And.NotContain(someLogin.UserName).And.NotContain(SomeClientAddress.ToString());
     }
 
     [Test]
-    public async Task FiveFailedLogons_WhenLoggingOnFromAnotherAddress_ShouldCallAuthenticator()
+    public async Task FiveFailedLogons_WhenLoggingOnFromAnotherAddress_ShouldAlsoBeSlowedDown()
     {
         await FailLogonsAsync(5);
         UseNewRequest(IPAddress.Parse("198.51.100.20"));
 
         var result = await controller.Logon(null, someLogin);
 
-        result.Result.Should().BeOfType<UnauthorizedResult>();
-        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        ShouldBeTooManyRequests(result.Result, "30");
     }
 
     [Test]
-    public async Task FailedLogonsWithDifferentCase_WhenLoggingOnAgain_ShouldShareTheSameLock()
+    public async Task FailedLogonsWithDifferentCase_WhenLoggingOnAgain_ShouldShareTheSameSlowdown()
     {
         await FailLogonsAsync(4);
         UseNewRequest();
@@ -98,7 +98,29 @@ public class AuthenticationControllerThrottlingTests
 
         var result = await controller.Logon(null, someLogin);
 
-        ShouldBeTooManyRequests(result.Result, "900");
+        ShouldBeTooManyRequests(result.Result, "30");
+    }
+
+    [Test]
+    public async Task FiveFailedLogons_WhenAnAccentedVariantOfTheUserNameLogsOn_ShouldBeSlowedDown()
+    {
+        await FailLogonsAsync(5);
+        UseNewRequest();
+
+        var result = await controller.Logon(null, new LoginInformations { UserName = " aÚsérName ", Password = "aPassword" });
+
+        ShouldBeTooManyRequests(result.Result, "30");
+    }
+
+    [Test]
+    public async Task FiveFailedLogonsOfAnotherUserName_WhenLoggingOn_ShouldCallAuthenticator()
+    {
+        await FailLogonsAsync(5);
+        UseNewRequest();
+
+        var result = await controller.Logon(null, new LoginInformations { UserName = "anotherUserName", Password = "aPassword" });
+
+        result.Result.Should().BeOfType<UnauthorizedResult>();
     }
 
     [Test]
@@ -118,16 +140,132 @@ public class AuthenticationControllerThrottlingTests
     }
 
     [Test]
-    public async Task LockedLogon_WhenLockDurationHasPassed_ShouldCallAuthenticatorAgain()
+    public async Task SlowedDownLogon_WhenThirtySecondsHavePassed_ShouldAllowOneAttemptThenRefuseForTwiceAsLong()
+    {
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        UseNewRequest();
+        var allowedResult = await controller.Logon(null, someLogin);
+        UseNewRequest();
+
+        var refusedResult = await controller.Logon(null, someLogin);
+
+        allowedResult.Result.Should().BeOfType<UnauthorizedResult>();
+        ShouldBeTooManyRequests(refusedResult.Result, "60");
+        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task SlowedDownLogon_WhenRightPasswordIsGivenAfterThirtySeconds_ShouldClearTheSlowdown()
+    {
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        UseNewRequest();
+        await controller.Logon(null, someLogin);
+        UseNewRequest();
+
+        var result = await controller.Logon(null, someLogin);
+
+        result.Value.Should().BeOfType<LoginResult>();
+    }
+
+    [Test]
+    public async Task FiveFailedLogons_WhenTheSlowdownHasEnded_ShouldAllowOnlyOneAttemptBeforeSlowingDownAgain()
     {
         await FailLogonsAsync(5);
         timeProvider.Advance(TimeSpan.FromMinutes(15));
+        await FailLogonsAsync(1);
+        UseNewRequest();
+
+        var result = await controller.Logon(null, someLogin);
+
+        ShouldBeTooManyRequests(result.Result, "30");
+        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task FiveFailedLogons_WhenTheSlowdownEndedMoreThanAnHourAgo_ShouldNotBeSlowedDown()
+    {
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromMinutes(15) + TimeSpan.FromHours(1));
+        await FailLogonsAsync(1);
         UseNewRequest();
 
         var result = await controller.Logon(null, someLogin);
 
         result.Result.Should().BeOfType<UnauthorizedResult>();
+        await userAuthenticator.Received(7).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task LockByClientAddressOff_WhenSixFailuresComeFromOneAddress_ShouldOnlySlowDown()
+    {
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        await FailLogonsAsync(1);
+        timeProvider.Advance(TimeSpan.FromSeconds(60));
+        UseNewRequest();
+
+        var result = await controller.Logon(null, someLogin);
+
+        result.Result.Should().BeOfType<UnauthorizedResult>();
+    }
+
+    [Test]
+    public async Task LockByClientAddressOn_WhenTheSameAddressRetriesAfterThirtySeconds_ShouldBeLocked()
+    {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        UseNewRequest();
+
+        var result = await controller.Logon(null, someLogin);
+
+        ShouldBeTooManyRequests(result.Result, "870");
+    }
+
+    [Test]
+    public async Task LockByClientAddressOn_WhenAnotherAddressRetriesAfterThirtySeconds_ShouldCallAuthenticator()
+    {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
+        await FailLogonsAsync(5);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        UseNewRequest(IPAddress.Parse("198.51.100.20"));
+
+        var result = await controller.Logon(null, someLogin);
+
+        result.Result.Should().BeOfType<UnauthorizedResult>();
         await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task LockByClientAddressOn_WhenAnotherAddressRetriesImmediately_ShouldStillBeSlowedDown()
+    {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
+        await FailLogonsAsync(5);
+        UseNewRequest(IPAddress.Parse("198.51.100.20"));
+
+        var result = await controller.Logon(null, someLogin);
+
+        ShouldBeTooManyRequests(result.Result, "30");
+    }
+
+    [Test]
+    public async Task LogonThrottlingDisabled_WhenExceedingLogonAndRecoveryLimits_ShouldOnlyLimitRecovery()
+    {
+        new SecurityManagementOptions().DisableLogonThrottling();
+        var recovery = new AccountRecoveryRequest { Email = "someone@example.test" };
+        await FailLogonsAsync(6);
+        for (var attempt = 0; attempt < 2; attempt++)
+            await controller.RecoverAccountAsync(recovery);
+        UseNewRequest();
+
+        var logonResult = await controller.Logon(null, someLogin);
+        var recoveryResult = await controller.RecoverAccountAsync(recovery);
+
+        logonResult.Result.Should().BeOfType<UnauthorizedResult>();
+        ShouldBeTooManyRequests(recoveryResult, "600");
     }
 
     [TestCase("someone@example.test")]
@@ -267,8 +405,9 @@ public class AuthenticationControllerThrottlingTests
     }
 
     [Test]
-    public async Task InternalAddressWithForwardedForHeader_WhenLoggingOn_ShouldLogAnErrorAboutForwardedHeaders()
+    public async Task InternalAddressWithForwardedForHeader_WhenLockByClientAddressIsOn_ShouldLogAnErrorAboutForwardedHeaders()
     {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
         UseNewRequest(IPAddress.Parse("10.1.2.3"));
         controller.HttpContext.Request.Headers["X-Forwarded-For"] = "203.0.113.99";
 
@@ -276,6 +415,17 @@ public class AuthenticationControllerThrottlingTests
 
         throttleLogger.Errors.Should().ContainSingle()
             .Which.Should().Contain("forwarded headers are not processed").And.NotContain("203.0.113.99");
+    }
+
+    [Test]
+    public async Task InternalAddressWithForwardedForHeader_WhenLockByClientAddressIsOff_ShouldNotLogAnError()
+    {
+        UseNewRequest(IPAddress.Parse("10.1.2.3"));
+        controller.HttpContext.Request.Headers["X-Forwarded-For"] = "203.0.113.99";
+
+        await controller.Logon(null, someLogin);
+
+        throttleLogger.Errors.Should().BeEmpty();
     }
 
     [Test]

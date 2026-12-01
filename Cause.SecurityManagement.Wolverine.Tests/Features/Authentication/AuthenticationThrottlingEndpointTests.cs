@@ -41,28 +41,89 @@ public class AuthenticationThrottlingEndpointTests
     }
 
     [Test]
-    public async Task FiveFailedLogons_WhenLoggingOnAgainFromSameAddress_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
+    public async Task FiveFailedLogons_WhenLoggingOnAgainWithinThirtySeconds_ShouldAnswerTooManyRequestsWithoutCallingAuthenticator()
     {
         authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
         await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        timeProvider.Advance(TimeSpan.FromSeconds(10));
         var httpContext = ThrottledHttpContext.Create(throttle);
 
         var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
 
-        ShouldBeTooManyRequests(result, httpContext, "900");
+        ShouldBeTooManyRequests(result, httpContext, "20");
         await authenticator.Received(5).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
     }
 
     [Test]
-    public async Task FiveFailedLogons_WhenLoggingOnFromAnotherAddress_ShouldCallAuthenticator()
+    public async Task FiveFailedLogons_WhenLoggingOnFromAnotherAddress_ShouldAlsoBeSlowedDown()
     {
         authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
         await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        var httpContext = ThrottledHttpContext.Create(throttle, IPAddress.Parse("198.51.100.20"));
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "30");
+    }
+
+    [Test]
+    public async Task SlowedDownLogon_WhenTheOpeningIsUsedAndFails_ShouldDoubleTheRetryAfter()
+    {
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        await FailLogonsAsync(1, ThrottledHttpContext.SomeClientAddress);
+        var httpContext = ThrottledHttpContext.Create(throttle);
+
+        var result = await LogonEndpoint.HandleAsync(null, new LoginInformations { UserName = "SÖMEUSER", Password = "wrongPassword" }, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "60");
+    }
+
+    [Test]
+    public async Task LockByClientAddressOn_WhenTheSameAddressRetriesAfterThirtySeconds_ShouldBeLocked()
+    {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
+        var httpContext = ThrottledHttpContext.Create(throttle);
+
+        var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
+
+        ShouldBeTooManyRequests(result, httpContext, "870");
+    }
+
+    [Test]
+    public async Task LockByClientAddressOn_WhenAnotherAddressRetriesAfterThirtySeconds_ShouldCallAuthenticator()
+    {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
 
         var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle, IPAddress.Parse("198.51.100.20")));
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
         await authenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task LogonThrottlingDisabled_WhenExceedingLogonAndRecoveryLimits_ShouldOnlyLimitRecovery()
+    {
+        new SecurityManagementOptions().DisableLogonThrottling();
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
+        var recovery = new AccountRecoveryRequest { Email = "someone@example.test" };
+        await FailLogonsAsync(6, ThrottledHttpContext.SomeClientAddress);
+        for (var attempt = 0; attempt < 2; attempt++)
+            await RecoverAccountEndpoint.HandleAsync(recovery, authenticator, ThrottledHttpContext.Create(throttle));
+        var recoveryContext = ThrottledHttpContext.Create(throttle);
+
+        var logonResult = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
+        var recoveryResult = await RecoverAccountEndpoint.HandleAsync(recovery, authenticator, recoveryContext);
+
+        logonResult.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
+        ShouldBeTooManyRequests(recoveryResult, recoveryContext, "600");
     }
 
     [Test]
@@ -81,11 +142,11 @@ public class AuthenticationThrottlingEndpointTests
     }
 
     [Test]
-    public async Task LockedLogon_WhenLockDurationHasPassed_ShouldCallAuthenticatorAgain()
+    public async Task SlowedDownLogon_WhenThirtySecondsHavePassed_ShouldCallAuthenticatorAgain()
     {
         authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult?)null);
         await FailLogonsAsync(5, ThrottledHttpContext.SomeClientAddress);
-        timeProvider.Advance(TimeSpan.FromMinutes(15));
+        timeProvider.Advance(TimeSpan.FromSeconds(30));
 
         var result = await LogonEndpoint.HandleAsync(null, someLogin, authenticator, ThrottledHttpContext.Create(throttle));
 
@@ -179,8 +240,9 @@ public class AuthenticationThrottlingEndpointTests
     }
 
     [Test]
-    public async Task InternalAddressWithForwardedForHeader_WhenLoggingOn_ShouldLogAnErrorAndStillLogOn()
+    public async Task InternalAddressWithForwardedForHeader_WhenLockByClientAddressIsOn_ShouldLogAnErrorAndStillLogOn()
     {
+        new SecurityManagementOptions().UseLogonLockByClientAddress();
         var throttleLogger = Substitute.For<ILogger<AuthenticationRequestThrottle>>();
         using var loggingThrottle = new AuthenticationRequestThrottle(timeProvider, throttleLogger);
         authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
@@ -194,6 +256,20 @@ public class AuthenticationThrottlingEndpointTests
             .Where(call => call.GetMethodInfo().Name == nameof(ILogger.Log))
             .Select(call => call.GetArguments()[0])
             .Should().ContainSingle().Which.Should().Be(LogLevel.Error);
+    }
+
+    [Test]
+    public async Task InternalAddressWithForwardedForHeader_WhenLockByClientAddressIsOff_ShouldNotLog()
+    {
+        var throttleLogger = Substitute.For<ILogger<AuthenticationRequestThrottle>>();
+        using var loggingThrottle = new AuthenticationRequestThrottle(timeProvider, throttleLogger);
+        authenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        var httpContext = ThrottledHttpContext.Create(loggingThrottle, IPAddress.Parse("10.1.2.3"));
+        httpContext.Request.Headers["X-Forwarded-For"] = "203.0.113.99";
+
+        await LogonEndpoint.HandleAsync(null, someLogin, authenticator, httpContext);
+
+        throttleLogger.ReceivedCalls().Should().NotContain(call => call.GetMethodInfo().Name == nameof(ILogger.Log));
     }
 
     [Test]

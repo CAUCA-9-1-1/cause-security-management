@@ -27,10 +27,10 @@ public abstract class BaseAuthenticationController(
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
-    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many failed logins for this user name from this client address; the Retry-After header gives the delay in seconds")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many login attempts for this user name; retry after the number of seconds given by the Retry-After header")]
     [SwaggerOperation(
         Summary = "Authenticates a user and returns a login result with tokens",
-        Description = "After 5 failed logins within 15 minutes for the same user name and client address, that pair is refused for 15 minutes with 429. A successful login clears the failures.")]
+        Description = "After 5 failed logins within 15 minutes for a user name, the next attempt for that user name is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts get 429 with a Retry-After header giving the seconds until the next accepted attempt. A successful login, or 15 minutes without a failure, ends the slowdown. If the user name fails again within one hour after a slowdown ended, only one attempt is accepted before the slowdown resumes at the last interval reached. User names are compared on their letters and digits only, without case or accents. When the host enables the lock by client address, 5 failed logins within 15 minutes for the same user name and client address also refuse that pair for 15 minutes.")]
     public async Task<ActionResult<LoginResult>> Logon([FromHeader(Name = "auth")] string? authorizationHeader, [FromBody] LoginInformations? loginInformations = null)
     {
         var login = GetLoginFromHeader(authorizationHeader) ?? loginInformations;

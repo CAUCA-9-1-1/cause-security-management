@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using Cause.SecurityManagement.Core.Services;
 using Microsoft.Extensions.Logging;
@@ -14,19 +16,24 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     internal const int MaximumAccountRecoveryValidations = 10;
     internal const int MaximumValidationCodeResends = 2;
     internal const int MaximumFailedLogons = 5;
-    internal const int UserNameFailureAlertThreshold = 30;
+    internal const int UserNameFailureAlertThreshold = 10;
     internal const int RecoveryValidationFailureAlertThreshold = 200;
     private const long DefaultMaximumEntriesPerStore = 100_000;
     private const int IPv6PrefixBytes = 8;
     private static readonly TimeSpan RequestWindow = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan FailedLogonWindow = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan LogonLockDuration = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan FirstSlowedLogonInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaximumSlowedLogonInterval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan RepeatedSlowdownMemory = TimeSpan.FromHours(1);
+    private const string EmptyFoldedKey = "-";
     private static readonly TimeSpan MonitoringWindow = TimeSpan.FromHours(1);
     private static int unprocessedForwardedHeadersReported;
 
     private readonly TimeProvider timeProvider;
     private readonly ILogger logger;
-    private readonly BoundedAttemptStore<LogonAttempts> logons;
+    private readonly BoundedAttemptStore<LogonAttempts> clientAddressLogons;
+    private readonly BoundedAttemptStore<UserNameLogons> userNameLogons;
     private readonly BoundedAttemptStore<RequestAttempts> accountRecoveries;
     private readonly BoundedAttemptStore<RequestAttempts> accountRecoveryValidations;
     private readonly BoundedAttemptStore<RequestAttempts> validationCodeResends;
@@ -44,7 +51,8 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.logger = (ILogger)logger ?? NullLogger.Instance;
-        logons = new BoundedAttemptStore<LogonAttempts>("logon", maximumEntriesPerStore, this.logger);
+        clientAddressLogons = new BoundedAttemptStore<LogonAttempts>("logon by client address", maximumEntriesPerStore, this.logger);
+        userNameLogons = new BoundedAttemptStore<UserNameLogons>("logon by user name", maximumEntriesPerStore, this.logger);
         accountRecoveries = new BoundedAttemptStore<RequestAttempts>("account recovery", maximumEntriesPerStore, this.logger);
         accountRecoveryValidations = new BoundedAttemptStore<RequestAttempts>("account recovery validation", maximumEntriesPerStore, this.logger);
         validationCodeResends = new BoundedAttemptStore<RequestAttempts>("validation code resend", maximumEntriesPerStore, this.logger);
@@ -99,34 +107,31 @@ public sealed class AuthenticationRequestThrottle : IDisposable
 
     internal void ReportWhenForwardedHeadersAreNotProcessed(IPAddress clientAddress, bool requestHasForwardedFor)
     {
-        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled || !requestHasForwardedFor || !IsInternalAddress(clientAddress))
+        if (!LogonLockByClientAddressIsActive || !requestHasForwardedFor || !IsInternalAddress(clientAddress))
             return;
         if (Interlocked.Exchange(ref unprocessedForwardedHeadersReported, 1) == 1)
             return;
 
-        logger.LogError("Logon requests come from an internal address with an X-Forwarded-For header: forwarded headers are not processed, so the logon lock applies per user name instead of per user name and client address.");
+        logger.LogError("Logon requests come from an internal address with an X-Forwarded-For header: forwarded headers are not processed, so the logon lock by client address applies per user name instead of per user name and client address.");
     }
 
     internal ThrottleDecision TryBeginLogon(string userName, IPAddress clientAddress)
     {
-        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled)
+        if (!LogonThrottlingIsActive)
             return ThrottleDecision.Allowed;
 
         var now = timeProvider.GetUtcNow();
-        return logons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
+        if (LogonLockByClientAddressIsActive)
         {
-            if (state.LockedUntil > now)
-                return AttemptStoreUpdate<ThrottleDecision>.Kept(ThrottleDecision.Refused(state.LockedUntil.Value - now));
+            var addressDecision = TryReserveClientAddressLogon(userName, clientAddress, now);
+            if (!addressDecision.IsAllowed)
+                return addressDecision;
+        }
 
-            state.Failures.Add(now);
-            var failures = state.Failures.Count(now);
-            if (failures >= MaximumFailedLogons)
-            {
-                state.LockedUntil = now + LogonLockDuration;
-                state.LockReported = false;
-            }
-            return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), Max(FailedLogonWindow, LogonLockDuration), failures, failures >= MaximumFailedLogons);
-        });
+        var userNameDecision = TryReserveUserNameLogon(userName, now);
+        if (!userNameDecision.IsAllowed && LogonLockByClientAddressIsActive)
+            ReleaseClientAddressLogon(userName, clientAddress, now);
+        return userNameDecision;
     }
 
     internal void ReleaseLogonAttempt(string userName, IPAddress clientAddress, ThrottleDecision reservation)
@@ -134,37 +139,37 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         if (reservation.ReservedAt is not { } reservedAt)
             return;
 
-        logons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
+        userNameLogons.Update(Normalize(userName), () => new UserNameLogons(), state =>
         {
             state.Failures.RemoveOne(reservedAt);
-            if (state.LockedUntil == reservedAt + LogonLockDuration)
-                state.LockedUntil = null;
+            if (state.LastSlowdownChange is { } change && change.ReservedAt == reservedAt)
+            {
+                state.Interval = change.PreviousInterval;
+                state.NextAttemptAllowedAt = change.PreviousNextAttemptAllowedAt;
+                state.LastSlowedAttemptAt = change.PreviousLastSlowedAttemptAt;
+                state.LastSlowdownChange = null;
+            }
             return AttemptStoreUpdate<bool>.Kept(true);
         });
+        if (LogonLockByClientAddressIsActive)
+            ReleaseClientAddressLogon(userName, clientAddress, reservedAt);
     }
 
     internal void RecordFailedLogon(string userName, IPAddress clientAddress)
     {
         RecordUserNameFailure(userName);
-        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled)
+        if (!LogonThrottlingIsActive)
             return;
 
-        var now = timeProvider.GetUtcNow();
-        var lockStarted = logons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
-        {
-            var mustReport = state.LockedUntil > now && !state.LockReported;
-            state.LockReported |= mustReport;
-            return AttemptStoreUpdate<bool>.Kept(mustReport);
-        });
-
-        if (lockStarted)
-            logger.LogWarning("Logons were locked for {LockMinutes} minutes after {FailedLogons} failures. User name fingerprint: {UserNameFingerprint}. Client address: {ClientAddress}.",
-                LogonLockDuration.TotalMinutes, MaximumFailedLogons, TokenFingerprint.Of(Normalize(userName)), FormatAddress(clientAddress));
+        ReportSlowdownStart(userName);
+        if (LogonLockByClientAddressIsActive)
+            ReportClientAddressLockStart(userName, clientAddress);
     }
 
     internal void RecordSuccessfulLogon(string userName, IPAddress clientAddress)
     {
-        logons.Remove(LogonKeyOf(userName, clientAddress));
+        userNameLogons.Remove(Normalize(userName));
+        clientAddressLogons.Remove(LogonKeyOf(userName, clientAddress));
     }
 
     internal static string FormatAddress(IPAddress clientAddress)
@@ -183,11 +188,135 @@ public sealed class AuthenticationRequestThrottle : IDisposable
 
     public void Dispose()
     {
-        logons.Dispose();
+        clientAddressLogons.Dispose();
+        userNameLogons.Dispose();
         accountRecoveries.Dispose();
         accountRecoveryValidations.Dispose();
         validationCodeResends.Dispose();
         userNameFailures.Dispose();
+    }
+
+    private static bool LogonThrottlingIsActive =>
+        SecurityManagementOptions.AuthenticationThrottlingIsEnabled && SecurityManagementOptions.LogonThrottlingIsEnabled;
+
+    private static bool LogonLockByClientAddressIsActive =>
+        LogonThrottlingIsActive && SecurityManagementOptions.LogonLockByClientAddressIsEnabled;
+
+    private ThrottleDecision TryReserveUserNameLogon(string userName, DateTimeOffset now)
+    {
+        return userNameLogons.Update(Normalize(userName), () => new UserNameLogons(), state =>
+        {
+            EndSlowdownWhenWindowHasPassed(state, now);
+            if (state.Interval.HasValue)
+                return TryReserveSlowedLogon(state, now);
+
+            state.Failures.Add(now);
+            if (state.RememberedUntil > now)
+            {
+                ApplyInterval(state, now, state.RememberedInterval.Value);
+                return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), SlowedEntryRetention, MaximumFailedLogons, atLimit: true);
+            }
+
+            var failures = state.Failures.Count(now);
+            if (failures >= MaximumFailedLogons)
+                ApplyInterval(state, now, FirstSlowedLogonInterval);
+            var retention = failures >= MaximumFailedLogons ? SlowedEntryRetention : FailedLogonWindow;
+            return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), retention, failures, failures >= MaximumFailedLogons);
+        });
+    }
+
+    private static AttemptStoreUpdate<ThrottleDecision> TryReserveSlowedLogon(UserNameLogons state, DateTimeOffset now)
+    {
+        if (state.NextAttemptAllowedAt > now)
+            return AttemptStoreUpdate<ThrottleDecision>.Kept(ThrottleDecision.Refused(state.NextAttemptAllowedAt.Value - now));
+
+        var doubledInterval = state.Interval.Value + state.Interval.Value;
+        ApplyInterval(state, now, doubledInterval < MaximumSlowedLogonInterval ? doubledInterval : MaximumSlowedLogonInterval);
+        return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), SlowedEntryRetention, MaximumFailedLogons, atLimit: true);
+    }
+
+    private static void ApplyInterval(UserNameLogons state, DateTimeOffset now, TimeSpan interval)
+    {
+        state.LastSlowdownChange = new SlowdownChange(now, state.Interval, state.NextAttemptAllowedAt, state.LastSlowedAttemptAt);
+        state.Interval = interval;
+        state.NextAttemptAllowedAt = now + interval;
+        state.LastSlowedAttemptAt = now;
+    }
+
+    private static TimeSpan SlowedEntryRetention => FailedLogonWindow + RepeatedSlowdownMemory;
+
+    private static void EndSlowdownWhenWindowHasPassed(UserNameLogons state, DateTimeOffset now)
+    {
+        if (state.LastSlowedAttemptAt is not { } lastSlowedAttemptAt || lastSlowedAttemptAt + FailedLogonWindow > now)
+            return;
+
+        state.RememberedInterval = state.Interval;
+        state.RememberedUntil = lastSlowedAttemptAt + FailedLogonWindow + RepeatedSlowdownMemory;
+        state.Interval = null;
+        state.NextAttemptAllowedAt = null;
+        state.LastSlowedAttemptAt = null;
+        state.LastSlowdownChange = null;
+        state.SlowdownReported = false;
+    }
+
+    private ThrottleDecision TryReserveClientAddressLogon(string userName, IPAddress clientAddress, DateTimeOffset now)
+    {
+        return clientAddressLogons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
+        {
+            if (state.LockedUntil > now)
+                return AttemptStoreUpdate<ThrottleDecision>.Kept(ThrottleDecision.Refused(state.LockedUntil.Value - now));
+
+            state.Failures.Add(now);
+            var failures = state.Failures.Count(now);
+            if (failures >= MaximumFailedLogons)
+            {
+                state.LockedUntil = now + LogonLockDuration;
+                state.LockReported = false;
+            }
+            return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), Max(FailedLogonWindow, LogonLockDuration), failures, failures >= MaximumFailedLogons);
+        });
+    }
+
+    private void ReleaseClientAddressLogon(string userName, IPAddress clientAddress, DateTimeOffset reservedAt)
+    {
+        clientAddressLogons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
+        {
+            state.Failures.RemoveOne(reservedAt);
+            if (state.LockedUntil == reservedAt + LogonLockDuration)
+                state.LockedUntil = null;
+            return AttemptStoreUpdate<bool>.Kept(true);
+        });
+    }
+
+    private void ReportSlowdownStart(string userName)
+    {
+        var normalizedUserName = Normalize(userName);
+        var now = timeProvider.GetUtcNow();
+        var slowdownStarted = userNameLogons.Update(normalizedUserName, () => new UserNameLogons(), state =>
+        {
+            var mustReport = state.Interval.HasValue && !state.SlowdownReported;
+            state.SlowdownReported |= mustReport;
+            return AttemptStoreUpdate<bool>.Kept(mustReport);
+        });
+
+        if (slowdownStarted)
+            logger.LogWarning("Logons are slowed down after {FailedLogons} failures within {WindowMinutes} minutes, starting at one attempt every {IntervalSeconds} seconds. User name fingerprint: {UserNameFingerprint}.",
+                MaximumFailedLogons, FailedLogonWindow.TotalMinutes, FirstSlowedLogonInterval.TotalSeconds, TokenFingerprint.Of(normalizedUserName));
+    }
+
+    private void ReportClientAddressLockStart(string userName, IPAddress clientAddress)
+    {
+        var now = timeProvider.GetUtcNow();
+        var lockStarted = clientAddressLogons.Update(LogonKeyOf(userName, clientAddress), () => new LogonAttempts(), state =>
+        {
+            var mustReport = state.LockedUntil > now && !state.LockReported;
+            state.LockReported |= mustReport;
+            return AttemptStoreUpdate<bool>.Kept(mustReport);
+        });
+
+        if (lockStarted)
+            logger.LogWarning("Logons were locked for {LockMinutes} minutes after {FailedLogons} failures. User name fingerprint: {UserNameFingerprint}. Client address: {ClientAddress}.",
+                LogonLockDuration.TotalMinutes, MaximumFailedLogons, TokenFingerprint.Of(Normalize(userName)), FormatAddress(clientAddress));
     }
 
     private void RecordUserNameFailure(string userName)
@@ -256,7 +385,58 @@ public sealed class AuthenticationRequestThrottle : IDisposable
 
     private static string LogonKeyOf(string userName, IPAddress clientAddress) => $"{FormatAddress(clientAddress)}:{Normalize(userName)}";
 
-    private static string Normalize(string value) => (value ?? string.Empty).Trim().ToLowerInvariant();
+    private static string Normalize(string value)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        string decomposed;
+        try
+        {
+            decomposed = trimmed.Normalize(NormalizationForm.FormKD);
+        }
+        catch (ArgumentException)
+        {
+            decomposed = trimmed;
+        }
+
+        var folded = new StringBuilder(decomposed.Length);
+        foreach (var character in decomposed.ToLowerInvariant())
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.NonSpacingMark)
+                continue;
+            var baseLetter = FoldLetter(character);
+            if (baseLetter is >= 'a' and <= 'z' or >= '0' and <= '9')
+                folded.Append(baseLetter);
+        }
+        return folded.Length == 0 ? EmptyFoldedKey : CollapseLetterPairs(folded.ToString());
+    }
+
+    private static string CollapseLetterPairs(string key)
+    {
+        string previous;
+        do
+        {
+            previous = key;
+            key = key.Replace("ss", "s").Replace("ae", "a").Replace("oe", "o").Replace("th", "t");
+        }
+        while (key != previous);
+        return key;
+    }
+
+    private static char FoldLetter(char character)
+    {
+        return character switch
+        {
+            'ß' => 's',
+            'ð' or 'đ' => 'd',
+            'þ' => 't',
+            'æ' => 'a',
+            'œ' or 'ø' => 'o',
+            'ł' => 'l',
+            'ı' => 'i',
+            'y' => 'u',
+            _ => character,
+        };
+    }
 
     private static TimeSpan Max(TimeSpan first, TimeSpan second) => first > second ? first : second;
 
@@ -265,6 +445,24 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         public SlidingWindowLog Requests { get; } = new(window);
         public bool LimitReported { get; set; }
     }
+
+    private sealed class UserNameLogons
+    {
+        public SlidingWindowLog Failures { get; } = new(FailedLogonWindow);
+        public TimeSpan? Interval { get; set; }
+        public DateTimeOffset? NextAttemptAllowedAt { get; set; }
+        public DateTimeOffset? LastSlowedAttemptAt { get; set; }
+        public SlowdownChange? LastSlowdownChange { get; set; }
+        public bool SlowdownReported { get; set; }
+        public TimeSpan? RememberedInterval { get; set; }
+        public DateTimeOffset? RememberedUntil { get; set; }
+    }
+
+    private readonly record struct SlowdownChange(
+        DateTimeOffset ReservedAt,
+        TimeSpan? PreviousInterval,
+        DateTimeOffset? PreviousNextAttemptAllowedAt,
+        DateTimeOffset? PreviousLastSlowedAttemptAt);
 
     private sealed class LogonAttempts
     {
