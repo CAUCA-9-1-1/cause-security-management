@@ -4,7 +4,7 @@
 	  <IsPackable>true</IsPackable>
 	  <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Configurations>Debug;Release;NuGet</Configurations>
-    <Version>11.1.0-preview2</Version>
+    <Version>11.1.0</Version>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 	  <RepositoryUrl>https://github.com/CAUCA-9-1-1/cause-security-management</RepositoryUrl>
 	  <PackageProjectUrl>https://github.com/CAUCA-9-1-1/cause-security-management</PackageProjectUrl>
@@ -14,7 +14,7 @@
     <Description>Base models for the Cause.SecurityManagement's library.</Description>
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageReleaseNotes>
-11.1.0-preview2 - Pre-release for validation in a few applications before 11.1.0. Breaking changes, all
+11.1.0 - Breaking changes, all
 described in the README sections "Breaking changes": user and group management now asks the host
 through abstract hooks; password change requires the current password and ends other sessions;
 login no longer accepts stored hashes; a bare [Authorize] follows the FallbackPolicy; temporary

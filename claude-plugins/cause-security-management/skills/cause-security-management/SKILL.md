@@ -16,8 +16,8 @@ description: >
 
 # Cause.SecurityManagement
 
-Packages 11.0.0, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
-(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.0.0 source on 2026-11-26.
+Packages 11.1.0, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
+(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.1.0 source on 2026-12-02.
 
 | Package | Content | Published |
 |---|---|---|

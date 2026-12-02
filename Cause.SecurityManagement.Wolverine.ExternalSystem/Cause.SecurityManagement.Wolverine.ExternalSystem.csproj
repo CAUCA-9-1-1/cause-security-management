@@ -13,7 +13,7 @@
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageTags>Cause Security Management Wolverine ExternalSystem Cauca</PackageTags>
     <PackageReleaseNotes>
-11.1.0-preview2 - Pre-release for validation in a few applications before 11.1.0. Breaking changes, all
+11.1.0 - Breaking changes, all
 described in the README sections "Breaking changes": user and group management now asks the host
 through abstract hooks; password change requires the current password and ends other sessions;
 login no longer accepts stored hashes; a bare [Authorize] follows the FallbackPolicy; temporary
@@ -42,7 +42,7 @@ Microsoft.AspNetCore.Authentication.JwtBearer and Cause.Core.DataLayerExtensions
 All published packages must be upgraded together. See
 docs/adr/records/2026-11-23-multi-target-frameworks-and-central-package-management.md.
     </PackageReleaseNotes>
-    <Version>11.1.0-preview2</Version>
+    <Version>11.1.0</Version>
     <AssemblyVersion>11.1.0</AssemblyVersion>
     <FileVersion>11.1.0</FileVersion>
     <GenerateDocumentationFile>True</GenerateDocumentationFile>
