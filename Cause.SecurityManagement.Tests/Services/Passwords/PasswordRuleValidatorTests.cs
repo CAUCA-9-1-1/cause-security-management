@@ -115,6 +115,29 @@ public class PasswordRuleValidatorTests
     }
 
     [Test]
+    public void GetKeys_WhenCalledWithSeveralRules_ShouldReturnTheirKeysInOrder()
+    {
+        PasswordRuleTranslationKeys.GetKeys([PasswordRule.SpecialCharacter, PasswordRule.Digit])
+            .Should().Equal("password.specialCharacter", "password.digit");
+    }
+
+    [Test]
+    public void EnsurePasswordMeetsRules_WhenPasswordBreaksRules_ShouldThrowWithTheUnmetRules()
+    {
+        var act = () => CreateValidator().EnsurePasswordMeetsRules("abcde");
+
+        act.Should().Throw<PasswordRulesNotMetException>().Which.UnmetRules.Should()
+            .Equal(PasswordRule.MinimumLength, PasswordRule.Digit, PasswordRule.Uppercase, PasswordRule.SpecialCharacter);
+    }
+
+    [Test]
+    public void EnsurePasswordMeetsRules_WhenPasswordIsCompliantOrRulesAreDisabled_ShouldNotThrow()
+    {
+        CreateValidator().EnsurePasswordMeetsRules(ValidPassword);
+        CreateValidator(options => options.DisablePasswordRules()).EnsurePasswordMeetsRules("abc");
+    }
+
+    [Test]
     public void Exception_WhenCreated_ShouldExposeTheUnmetRules()
     {
         var exception = new PasswordRulesNotMetException([PasswordRule.Digit]);

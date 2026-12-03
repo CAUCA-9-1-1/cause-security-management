@@ -36,6 +36,7 @@ using System.Threading;
 using Microsoft.Extensions.Logging;
 
 using Cause.SecurityManagement.Models.ValidationCode;
+using Cause.SecurityManagement.Tests.TestHosting;
 
 namespace Cause.SecurityManagement.Tests.Services;
 
@@ -50,6 +51,7 @@ public class UserAuthenticatorTests
     private IUserTokenGenerator userTokenGenerator;
     private IStoredSecretFormatPolicy formatPolicy;
     private IPasswordHashService passwordHashService;
+    private IPasswordRuleValidator passwordRuleValidator;
     private IEmailForUserModificationSender emailSender;
     private ILogger<UserAuthenticator<User>> logger;
     private UserAuthenticator<User> service;
@@ -70,9 +72,10 @@ public class UserAuthenticatorTests
         formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
         formatPolicy.WritesNewFormats.Returns(true);
         passwordHashService = new PasswordHashService(formatPolicy, Options.Create(configuration), 1_000);
+        passwordRuleValidator = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions()));
         emailSender = Substitute.For<IEmailForUserModificationSender>();
         logger = Substitute.For<ILogger<UserAuthenticator<User>>>();
-        service = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService, emailSender, logger);
+        service = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService, passwordRuleValidator, emailSender, logger);
         options = new SecurityManagementOptions();
     }
 
@@ -105,10 +108,10 @@ public class UserAuthenticatorTests
         repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         var cancellationToken = new CancellationTokenSource().Token;
 
-        var result = await service.ChangePasswordAsync("newPassword", cancellationToken);
+        var result = await service.ChangePasswordAsync("Valid-Passw0rd-1", cancellationToken);
 
         result.Should().BeTrue();
-        (await passwordHashService.VerifyAsync(someUser.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
+        (await passwordHashService.VerifyAsync(someUser.Password, "Valid-Passw0rd-1")).Should().Be(PasswordVerificationResult.Success);
         someUser.PasswordMustBeResetAfterLogin.Should().BeFalse();
         Received.InOrder(() =>
         {
@@ -119,14 +122,45 @@ public class UserAuthenticatorTests
     }
 
     [Test]
-    public async Task NoEmailSenderRegistered_WhenChangingPassword_ShouldStillRevokeAllTokens()
+    public async Task WeakNewPassword_WhenChangingPassword_ShouldThrowWithEveryUnmetRuleAndWriteNothing()
     {
-        var serviceWithoutSender = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService);
+        var someUser = new User { Id = someUserId, Password = "storedPassword", IsActive = true };
+        currentUserService.GetUserId().Returns(someUserId);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+
+        var act = () => service.ChangePasswordAsync("abc");
+
+        (await act.Should().ThrowAsync<PasswordRulesNotMetException>()).Which.UnmetRules.Should()
+            .BeEquivalentTo([PasswordRule.MinimumLength, PasswordRule.Digit, PasswordRule.Uppercase, PasswordRule.SpecialCharacter]);
+        someUser.Password.Should().Be("storedPassword");
+        await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        await repository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+        emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task WeakNewPassword_WhenTheRulesAreDisabled_ShouldChangeIt()
+    {
+        var serviceWithoutRules = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService, TestPasswordRules.Create(rules => rules.IsEnabled = false));
         var someUser = new User { Id = someUserId, IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
         repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
-        var result = await serviceWithoutSender.ChangePasswordAsync("newPassword");
+        var result = await serviceWithoutRules.ChangePasswordAsync("abc");
+
+        result.Should().BeTrue();
+        (await passwordHashService.VerifyAsync(someUser.Password, "abc")).Should().Be(PasswordVerificationResult.Success);
+    }
+
+    [Test]
+    public async Task NoEmailSenderRegistered_WhenChangingPassword_ShouldStillRevokeAllTokens()
+    {
+        var serviceWithoutSender = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService, passwordRuleValidator);
+        var someUser = new User { Id = someUserId, IsActive = true };
+        currentUserService.GetUserId().Returns(someUserId);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+
+        var result = await serviceWithoutSender.ChangePasswordAsync("Valid-Passw0rd-1");
 
         result.Should().BeTrue();
         await repository.Received(1).RemoveAllTokensAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>());
@@ -140,7 +174,7 @@ public class UserAuthenticatorTests
         repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         repository.RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException()));
 
-        var act = () => service.ChangePasswordAsync("newPassword");
+        var act = () => service.ChangePasswordAsync("Valid-Passw0rd-1");
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         someUser.Password.Should().Be("storedPassword");
@@ -156,10 +190,10 @@ public class UserAuthenticatorTests
         repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         emailSender.When(sender => sender.SendEmailForModifiedPassword(Arg.Any<string>())).Do(_ => throw new NotImplementedException());
 
-        var result = await service.ChangePasswordAsync("newPassword");
+        var result = await service.ChangePasswordAsync("Valid-Passw0rd-1");
 
         result.Should().BeTrue();
-        (await passwordHashService.VerifyAsync(someUser.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
+        (await passwordHashService.VerifyAsync(someUser.Password, "Valid-Passw0rd-1")).Should().Be(PasswordVerificationResult.Success);
         await repository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         logger.ReceivedCalls()
             .Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)call.GetArguments()[0] == LogLevel.Error)
@@ -172,7 +206,7 @@ public class UserAuthenticatorTests
         currentUserService.GetUserId().Returns(someUserId);
         repository.GetEntityByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns((User)null);
 
-        var result = await service.ChangePasswordAsync("newPassword");
+        var result = await service.ChangePasswordAsync("Valid-Passw0rd-1");
 
         result.Should().BeFalse();
         await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());

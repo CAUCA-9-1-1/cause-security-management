@@ -18,6 +18,7 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     IAuthenticationMultiFactorHandler<TEntity> multiFactorHandler,
     IEntityTokenGenerator<TEntityToken> entityTokenGenerator,
     IPasswordHashService passwordHashService,
+    IPasswordRuleValidator passwordRuleValidator,
     ILogger logger = null) : IEntityAuthenticator
     where TEntity : class, IAuthenticableEntity
     where TEntityToken : BaseToken
@@ -163,6 +164,8 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     {
         if (string.IsNullOrWhiteSpace(newPassword))
             return false;
+
+        passwordRuleValidator.EnsurePasswordMeetsRules(newPassword);
 
         var entity = await repository.GetEntityByIdAsync(currentUserService.GetUserId(), cancellationToken).ConfigureAwait(false);
         if (entity == null)

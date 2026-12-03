@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.DependencyInjection;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Microsoft.Extensions.Options;
 using Cause.SecurityManagement.Wolverine.Features.Authentication;
 using NSubstitute;
 using NUnit.Framework;
@@ -99,12 +101,14 @@ public class SetPasswordEndpointTests
     private IEntityAuthenticator authenticator = null!;
     private IPasswordSetupTokenValidator tokenValidator = null!;
     private DefaultHttpContext httpContext = null!;
+    private IPasswordRuleValidator ruleValidator = null!;
 
     [SetUp]
     public void SetUp()
     {
         authenticator = Substitute.For<IEntityAuthenticator>();
         tokenValidator = Substitute.For<IPasswordSetupTokenValidator>();
+        ruleValidator = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions()));
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(true);
         httpContext = new DefaultHttpContext
         {
@@ -115,12 +119,12 @@ public class SetPasswordEndpointTests
     [Test]
     public async Task WhenChangingPassword_ShouldDelegateAndReturnNoContent()
     {
-        authenticator.ChangePasswordAsync("newPass", Arg.Any<CancellationToken>()).Returns(true);
+        authenticator.ChangePasswordAsync("Valid-Passw0rd-1", Arg.Any<CancellationToken>()).Returns(true);
         using var cancellation = new CancellationTokenSource();
 
-        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "newPass" }, authenticator, httpContext, cancellation.Token);
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" }, authenticator, ruleValidator, httpContext, cancellation.Token);
 
-        await authenticator.Received(1).ChangePasswordAsync("newPass", cancellation.Token);
+        await authenticator.Received(1).ChangePasswordAsync("Valid-Passw0rd-1", cancellation.Token);
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
     }
 
@@ -129,7 +133,7 @@ public class SetPasswordEndpointTests
     [TestCase("   ")]
     public async Task BlankPassword_WhenChangingPassword_ShouldReturnBadRequestWithoutChangingIt(string? blankPassword)
     {
-        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = blankPassword! }, authenticator, httpContext, CancellationToken.None);
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = blankPassword! }, authenticator, ruleValidator, httpContext, CancellationToken.None);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -141,7 +145,7 @@ public class SetPasswordEndpointTests
     {
         authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "newPass" }, authenticator, httpContext, CancellationToken.None);
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
@@ -152,11 +156,45 @@ public class SetPasswordEndpointTests
     {
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "newPass" }, authenticator, httpContext, CancellationToken.None);
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WeakPassword_WhenChangingPassword_ShouldReturnTheKeysOfEveryUnmetRuleWithoutUsingTheTokenOrChangingIt()
+    {
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "abc" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
+
+        result.Should().BeOfType<ProblemHttpResult>().Which.ProblemDetails.Should()
+            .BeOfType<HttpValidationProblemDetails>().Which.Errors["NewPassword"].Should()
+            .BeEquivalentTo("password.minimumLength", "password.digit", "password.uppercase", "password.specialCharacter");
+        await tokenValidator.DidNotReceive().TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>());
+        await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WeakPassword_WhenRulesAreDisabled_ShouldChangeIt()
+    {
+        var disabledRules = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions { IsEnabled = false }));
+        authenticator.ChangePasswordAsync("abc", Arg.Any<CancellationToken>()).Returns(true);
+
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "abc" }, authenticator, disabledRules, httpContext, CancellationToken.None);
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
+    }
+
+    [Test]
+    public async Task ShortPassword_WhenTheMinimumLengthIsRelaxed_ShouldChangeIt()
+    {
+        var relaxedRules = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions { MinimumLength = 8 }));
+        authenticator.ChangePasswordAsync("Abcd-123", Arg.Any<CancellationToken>()).Returns(true);
+
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Abcd-123" }, authenticator, relaxedRules, httpContext, CancellationToken.None);
+
+        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
     }
 
     [Test]
@@ -165,8 +203,8 @@ public class SetPasswordEndpointTests
         authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(true, false);
 
-        var first = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "newPass" }, authenticator, httpContext, CancellationToken.None);
-        var second = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "otherPass" }, authenticator, httpContext, CancellationToken.None);
+        var first = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
+        var second = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Other-Passw0rd-2" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
 
         first.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
         second.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);

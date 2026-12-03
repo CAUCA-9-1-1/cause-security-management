@@ -2,10 +2,12 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Microsoft.AspNetCore.Http;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using NUnit.Framework;
@@ -32,6 +34,12 @@ public class PasswordChangeFlowTests : IntegrationTestBase
             ExpiresOn = DateTime.UtcNow.AddDays(1),
         });
         Context.SaveChanges();
+    }
+
+    private static string ReadStoredPassword(Guid userId)
+    {
+        using var verificationContext = DatabaseFixture.CreateContext();
+        return verificationContext.Users.AsNoTracking().Single(user => user.Id == userId).Password;
     }
 
     private static DefaultHttpContext CreateRequestWithBearerToken(string accessToken)
@@ -65,7 +73,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         CurrentUserService.UserId = user.Id;
         (await _authenticator.IsLoggedInAsync(login!.RefreshToken)).Should().BeTrue();
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync(login.RefreshToken)).Should().BeFalse();
@@ -80,7 +88,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(user.Id, "refresh-of-another-issuer", "another-issuer", SecurityRoles.User);
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync("refresh-of-the-configured-issuer")).Should().BeFalse();
@@ -96,7 +104,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, "access-current-session");
+        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", builder.PlainPassword, "access-current-session");
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync("current-session")).Should().BeTrue();
@@ -112,7 +120,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, null);
+        var changed = await _userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", builder.PlainPassword, null);
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync("current-session")).Should().BeFalse();
@@ -127,7 +135,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(user.Id, "other-session", TestConfiguration.Issuer, SecurityRoles.User);
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "NewPass1!");
+        var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync("current-session")).Should().BeFalse();
@@ -143,7 +151,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(user.Id, "current-session", TestConfiguration.Issuer, SecurityRoles.User);
         AddToken(otherUser.Id, "refresh-of-the-other-user", TestConfiguration.Issuer, SecurityRoles.User);
 
-        await _userManagementService.ChangeOwnPasswordAsync(user.Id, "NewPass1!", builder.PlainPassword, "access-current-session");
+        await _userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", builder.PlainPassword, "access-current-session");
 
         CurrentUserService.UserId = otherUser.Id;
         (await _authenticator.IsLoggedInAsync("refresh-of-the-other-user")).Should().BeTrue();
@@ -157,7 +165,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         AddToken(otherUser.Id, "refresh-of-the-other-user", TestConfiguration.Issuer, SecurityRoles.User);
         CurrentUserService.UserId = user.Id;
 
-        await _authenticator.ChangePasswordAsync("NewPass1!");
+        await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         CurrentUserService.UserId = otherUser.Id;
         (await _authenticator.IsLoggedInAsync("refresh-of-the-other-user")).Should().BeTrue();
@@ -174,7 +182,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var request = CreateRequestWithBearerToken(login!.AccessToken);
 
         var firstUse = await validator.TryConsumePresentedTokenAsync(request);
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
         var secondUse = await validator.TryConsumePresentedTokenAsync(request);
 
         firstUse.Should().BeTrue();
@@ -192,7 +200,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var request = CreateRequestWithBearerToken(recoveryToken.AccessToken);
 
         var firstUse = await validator.TryConsumePresentedTokenAsync(request);
-        await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "NewPass1!");
+        await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
         var secondUse = await validator.TryConsumePresentedTokenAsync(request);
 
         firstUse.Should().BeTrue();
@@ -270,6 +278,55 @@ public class PasswordChangeFlowTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task WeakNewPassword_WhenChangingPasswordWithAuthenticator_ThrowsAndKeepsPasswordAndSessions()
+    {
+        var builder = NewUser().WithPassword("OldPass1!");
+        var user = builder.Build();
+        var login = await _authenticator.LoginAsync(user.UserName, builder.PlainPassword);
+        CurrentUserService.UserId = user.Id;
+        var storedBefore = ReadStoredPassword(user.Id);
+
+        var act = () => _authenticator.ChangePasswordAsync("abc");
+
+        await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+        ReadStoredPassword(user.Id).Should().Be(storedBefore);
+        (await _authenticator.IsLoggedInAsync(login!.RefreshToken)).Should().BeTrue();
+        _emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
+    }
+
+    [Test]
+    public async Task WeakNewPassword_WhenChangingPasswordFromRecovery_ThrowsAndKeepsPasswordAndSessions()
+    {
+        var user = NewUser().Build();
+        AddToken(user.Id, "some-session", TestConfiguration.Issuer, SecurityRoles.User);
+        CurrentUserService.UserId = user.Id;
+        var storedBefore = ReadStoredPassword(user.Id);
+
+        var act = () => _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "abc");
+
+        await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+        ReadStoredPassword(user.Id).Should().Be(storedBefore);
+        (await _authenticator.IsLoggedInAsync("some-session")).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AdministratorSupplyingWeakPassword_WhenUpdatingUser_ThrowsAndKeepsPasswordAndSessions()
+    {
+        var user = NewUser().WithPassword("OldPass1!").Build();
+        AddToken(user.Id, "some-session", TestConfiguration.Issuer, SecurityRoles.User);
+        CurrentUserService.UserId = user.Id;
+        var storedBefore = ReadStoredPassword(user.Id);
+        user.Password = "abc";
+
+        var act = () => _userManagementService.UpdateUserAsync(user);
+
+        await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+        Context.ChangeTracker.Clear();
+        ReadStoredPassword(user.Id).Should().Be(storedBefore);
+        (await _authenticator.IsLoggedInAsync("some-session")).Should().BeTrue();
+    }
+
+    [Test]
     public async Task EmailSenderThrowing_WhenChangingPasswordWithAuthenticator_KeepsTheNewPassword()
     {
         _emailSender.When(sender => sender.SendEmailForModifiedPassword(Arg.Any<string>()))
@@ -278,10 +335,10 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var user = builder.Build();
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeTrue();
-        var login = await _authenticator.LoginAsync(user.UserName, "NewPass1!");
+        var login = await _authenticator.LoginAsync(user.UserName, "Valid-Passw0rd-1");
         login.Should().NotBeNull();
     }
 
@@ -311,7 +368,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var user = builder.Build();
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeFalse();
         await using var refreshedContext = DatabaseFixture.CreateContext();
@@ -323,7 +380,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
     {
         CurrentUserService.UserId = Guid.NewGuid();
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeFalse();
     }
@@ -336,7 +393,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var login = await _authenticator.LoginAsync(user.UserName, builder.PlainPassword);
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "NewPass1!");
+        var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
         changed.Should().BeTrue();
         (await _authenticator.IsLoggedInAsync(login!.RefreshToken)).Should().BeFalse();

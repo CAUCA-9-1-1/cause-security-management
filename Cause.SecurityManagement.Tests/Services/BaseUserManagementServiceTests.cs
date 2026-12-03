@@ -4,6 +4,7 @@ using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services;
 
 using Cause.SecurityManagement.Core.Services.Passwords;
+using Cause.SecurityManagement.Tests.TestHosting;
 
 using Cause.SecurityManagement.Core.Services.Secrets;
 
@@ -50,6 +51,7 @@ namespace Cause.SecurityManagement.Tests.Services
         private IUserGroupPermissionService userGroupPermissionService;
         private IUserPermissionService userPermissionService;
         private IPasswordHashService passwordHashService;
+        private IPasswordRuleValidator passwordRuleValidator;
         private IEmailForUserModificationSender emailSender;
         private ILogger<UserManagementService<TUser>> logger;
 
@@ -74,9 +76,10 @@ namespace Cause.SecurityManagement.Tests.Services
             var formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
             formatPolicy.WritesNewFormats.Returns(true);
             passwordHashService = new PasswordHashService(formatPolicy, configuration, 1_000);
+            passwordRuleValidator = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions()));
             emailSender = Substitute.For<IEmailForUserModificationSender>();
             logger = Substitute.For<ILogger<UserManagementService<TUser>>>();
-            userManagementService = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService, emailSender, logger);
+            userManagementService = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService, passwordRuleValidator, emailSender, logger);
         }
 
         [TearDown]
@@ -107,7 +110,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var encodedPassword = await passwordHashService.HashAsync(currentPassword);
             var user = new User { Password = encodedPassword };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
-            var newPassword = "newPassword";
+            var newPassword = "Valid-Passw0rd-1";
 
             var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false, "wrongPassword");
 
@@ -123,7 +126,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var encodedPassword = await passwordHashService.HashAsync(currentPassword);
             var user = new User { Password = encodedPassword };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
-            var newPassword = "newPassword";
+            var newPassword = "Valid-Passw0rd-1";
 
             var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false, currentPassword);
 
@@ -137,7 +140,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "" };
-            var newPassword = "newPassword";
+            var newPassword = "Valid-Passw0rd-1";
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false);
@@ -155,7 +158,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = encodedPassword };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, null);
 
             result.Should().BeFalse();
             user.Password.Should().Be(encodedPassword);
@@ -170,7 +173,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = encodedPassword };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "wrongPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, "wrongPassword");
 
             result.Should().BeFalse();
             user.Password.Should().Be(encodedPassword);
@@ -184,7 +187,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = await passwordHashService.HashAsync("currentPassword") };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "currentPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, "currentPassword");
 
             result.Should().BeTrue();
             await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
@@ -196,7 +199,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = null };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "anyPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, "anyPassword");
 
             result.Should().BeFalse();
             await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
@@ -209,7 +212,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "storedPassword" };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, null);
 
             result.Should().BeTrue();
             await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
@@ -222,7 +225,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "storedPassword" };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, null);
 
             result.Should().BeFalse();
             user.Password.Should().Be("storedPassword");
@@ -236,10 +239,10 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "unknownPassword", PasswordMustBeResetAfterLogin = true };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             result.Should().BeTrue();
-            (await passwordHashService.VerifyAsync(user.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
+            (await passwordHashService.VerifyAsync(user.Password, "Valid-Passw0rd-1")).Should().Be(PasswordVerificationResult.Success);
             user.PasswordMustBeResetAfterLogin.Should().BeFalse();
             await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
@@ -249,7 +252,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             userRepository.GetAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns((User)null);
 
-            var result = await userManagementService.ChangePasswordFromRecoveryAsync(Guid.NewGuid(), "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(Guid.NewGuid(), "Valid-Passw0rd-1");
 
             result.Should().BeFalse();
             await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
@@ -298,7 +301,7 @@ namespace Cause.SecurityManagement.Tests.Services
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var cancellationToken = new CancellationTokenSource().Token;
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null, cancellationToken);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, null, cancellationToken);
 
             result.Should().BeTrue();
             Received.InOrder(() =>
@@ -317,7 +320,7 @@ namespace Cause.SecurityManagement.Tests.Services
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var cancellationToken = new CancellationTokenSource().Token;
 
-            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", null, "someAccessToken", cancellationToken);
+            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", null, "someAccessToken", cancellationToken);
 
             result.Should().BeTrue();
             Received.InOrder(() =>
@@ -337,7 +340,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", null, accessToken);
+            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", null, accessToken);
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
@@ -351,7 +354,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "storedPassword", IsActive = true };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", "wrongPassword", "someAccessToken");
+            var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "Valid-Passw0rd-1", "wrongPassword", "someAccessToken");
 
             result.Should().BeFalse();
             await userRepository.DidNotReceive().RemoveAllTokensExceptAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -364,7 +367,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
@@ -378,7 +381,7 @@ namespace Cause.SecurityManagement.Tests.Services
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             userRepository.RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException()));
 
-            var act = () => userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var act = () => userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             await act.Should().ThrowAsync<InvalidOperationException>();
             user.Password.Should().Be("storedPassword");
@@ -392,7 +395,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "", Email = "someone@example.test", IsActive = false };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
@@ -402,11 +405,11 @@ namespace Cause.SecurityManagement.Tests.Services
         [Test]
         public async Task NoEmailSenderRegistered_WhenChangingPasswordFromRecovery_ShouldStillRevokeAllTokens()
         {
-            var service = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService);
+            var service = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService, passwordRuleValidator);
             var user = new User { Password = "", IsActive = true };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await service.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var result = await service.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
@@ -419,10 +422,10 @@ namespace Cause.SecurityManagement.Tests.Services
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             emailSender.When(sender => sender.SendEmailForModifiedPassword(Arg.Any<string>())).Do(_ => throw new NotImplementedException());
 
-            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Valid-Passw0rd-1");
 
             result.Should().BeTrue();
-            (await passwordHashService.VerifyAsync(user.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
+            (await passwordHashService.VerifyAsync(user.Password, "Valid-Passw0rd-1")).Should().Be(PasswordVerificationResult.Success);
             await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
             logger.ReceivedCalls()
                 .Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)call.GetArguments()[0] == LogLevel.Error)
@@ -430,9 +433,112 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
+        public async Task WeakNewPassword_WhenChangingPassword_ShouldThrowWithEveryUnmetRuleAndWriteNothing()
+        {
+            var user = new User { Password = "storedPassword", IsActive = true };
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
+
+            var act = () => userManagementService.ChangePasswordAsync(user.Id, "abc", false, "storedPassword");
+
+            (await act.Should().ThrowAsync<PasswordRulesNotMetException>()).Which.UnmetRules.Should()
+                .BeEquivalentTo([PasswordRule.MinimumLength, PasswordRule.Digit, PasswordRule.Uppercase, PasswordRule.SpecialCharacter]);
+            user.Password.Should().Be("storedPassword");
+            await AssertNothingWrittenAsync();
+        }
+
+        [Test]
+        public async Task WeakNewPassword_WhenChangingOwnPassword_ShouldThrowAndWriteNothing()
+        {
+            var user = new User { Password = "storedPassword", IsActive = true };
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
+
+            var act = () => userManagementService.ChangeOwnPasswordAsync(user.Id, "abc", "storedPassword", "someAccessToken");
+
+            await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+            user.Password.Should().Be("storedPassword");
+            await AssertNothingWrittenAsync();
+        }
+
+        [Test]
+        public async Task WeakNewPassword_WhenChangingPasswordFromRecovery_ShouldThrowAndWriteNothing()
+        {
+            var user = new User { Password = "storedPassword", IsActive = true };
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
+
+            var act = () => userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "abc");
+
+            await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+            user.Password.Should().Be("storedPassword");
+            await AssertNothingWrittenAsync();
+        }
+
+        [Test]
+        public async Task WeakPassword_WhenUpdatingPassword_ShouldThrowAndLeaveTheUserUntouched()
+        {
+            var user = new User { Password = "abc", PasswordMustBeResetAfterLogin = false };
+
+            var act = () => userManagementService.UpdatePasswordAsync(user, true);
+
+            await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+            user.Password.Should().Be("abc");
+            user.PasswordMustBeResetAfterLogin.Should().BeFalse();
+        }
+
+        [Test]
+        public async Task AdministratorSupplyingWeakPassword_WhenUpdatingUser_ShouldThrowBeforeTrackingOrSavingAnything()
+        {
+            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "abc", IsActive = true };
+
+            var act = () => userManagementService.UpdateUserAsync(user);
+
+            await act.Should().ThrowAsync<PasswordRulesNotMetException>();
+            userRepository.DidNotReceiveWithAnyArgs().Add(default);
+            userRepository.DidNotReceiveWithAnyArgs().Update(default);
+            await AssertNothingWrittenAsync();
+        }
+
+        [Test]
+        public async Task WeakPassword_WhenTheRulesAreDisabled_ShouldChangeIt()
+        {
+            var service = CreateServiceWithRules(TestPasswordRules.Create(options => options.IsEnabled = false));
+            var user = new User { Password = "", IsActive = true };
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
+
+            var result = await service.ChangePasswordFromRecoveryAsync(user.Id, "abc");
+
+            result.Should().BeTrue();
+            (await passwordHashService.VerifyAsync(user.Password, "abc")).Should().Be(PasswordVerificationResult.Success);
+        }
+
+        [Test]
+        public async Task ShortPassword_WhenTheMinimumLengthIsRelaxed_ShouldChangeIt()
+        {
+            var service = CreateServiceWithRules(TestPasswordRules.Create(options => options.MinimumLength = 8));
+            var user = new User { Password = "", IsActive = true };
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
+
+            var result = await service.ChangePasswordFromRecoveryAsync(user.Id, "Abcd-123");
+
+            result.Should().BeTrue();
+        }
+
+        private UserManagementService<TUser> CreateServiceWithRules(IPasswordRuleValidator rules)
+        {
+            return new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService, rules);
+        }
+
+        private async Task AssertNothingWrittenAsync()
+        {
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+            await userRepository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
+            await userRepository.DidNotReceive().RemoveAllTokensExceptAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+            emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
+        }
+
+        [Test]
         public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldRevokeAllTokensOfTheUser()
         {
-            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "temporaryPassword", IsActive = true };
+            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Temporary-Passw0rd-1", IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
             userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
@@ -463,7 +569,7 @@ namespace Cause.SecurityManagement.Tests.Services
         [Test]
         public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldStoreTheSlowHashFormat()
         {
-            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "temporaryPassword", IsActive = true };
+            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Temporary-Passw0rd-1", IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
             userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
@@ -471,7 +577,7 @@ namespace Cause.SecurityManagement.Tests.Services
             await userManagementService.UpdateUserAsync(user);
 
             user.Password.Should().HaveLength(84).And.StartWith("AQAAAA");
-            (await passwordHashService.VerifyAsync(user.Password, "temporaryPassword")).Should().Be(PasswordVerificationResult.Success);
+            (await passwordHashService.VerifyAsync(user.Password, "Temporary-Passw0rd-1")).Should().Be(PasswordVerificationResult.Success);
         }
 
         [Test]
@@ -525,7 +631,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = LegacyPasswordHash.Encode("currentPassword", securityConfiguration.PackageName) };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "currentPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, "currentPassword");
 
             result.Should().BeTrue();
             user.Password.Should().HaveLength(84).And.StartWith("AQAAAA");
@@ -538,7 +644,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Password = "" };
             userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "anyPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "Valid-Passw0rd-1", false, "anyPassword");
 
             result.Should().BeFalse();
             await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());

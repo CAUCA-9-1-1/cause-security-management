@@ -22,6 +22,7 @@ namespace Cause.SecurityManagement.Core.Services
         IUserGroupPermissionService userGroupPermissionService,
         IUserPermissionService userPermissionService,
         IPasswordHashService passwordHashService,
+        IPasswordRuleValidator passwordRuleValidator,
         IEmailForUserModificationSender emailSender = null,
         ILogger<UserManagementService<TUser>> logger = null)
         : IUserManagementService<TUser>
@@ -41,6 +42,9 @@ namespace Cause.SecurityManagement.Core.Services
 
         public virtual async Task<bool> UpdateUserAsync(TUser user, CancellationToken cancellationToken = default)
         {
+            if (!string.IsNullOrWhiteSpace(user.Password))
+                passwordRuleValidator.EnsurePasswordMeetsRules(user.Password);
+
             if (await UserNameAlreadyUsedAsync(user, cancellationToken).ConfigureAwait(false))
                 return false;
 
@@ -69,6 +73,7 @@ namespace Cause.SecurityManagement.Core.Services
         {
             if (!string.IsNullOrWhiteSpace(user.Password))
             {
+                passwordRuleValidator.EnsurePasswordMeetsRules(user.Password);
                 if (userMustResetPasswordWhenPasswordIsChanged)
                 {
                     user.PasswordMustBeResetAfterLogin = true;
@@ -163,6 +168,8 @@ namespace Cause.SecurityManagement.Core.Services
             if (string.IsNullOrWhiteSpace(newPassword))
                 return false;
 
+            passwordRuleValidator.EnsurePasswordMeetsRules(newPassword);
+
             var user = await userRepository.GetAsync(userId, cancellationToken).ConfigureAwait(false);
             if (user == null)
                 return false;
@@ -187,6 +194,8 @@ namespace Cause.SecurityManagement.Core.Services
         {
             if (string.IsNullOrWhiteSpace(newPassword))
                 return false;
+
+            passwordRuleValidator.EnsurePasswordMeetsRules(newPassword);
 
             var user = await userRepository.GetAsync(userId, cancellationToken).ConfigureAwait(false);
             if (user == null)

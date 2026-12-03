@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace Cause.SecurityManagement.Core.Services.Passwords;
 
@@ -23,5 +25,16 @@ public static class PasswordRuleTranslationKeys
             PasswordRule.SpecialCharacter => "password.specialCharacter",
             _ => throw new ArgumentOutOfRangeException(nameof(rule), rule, null)
         };
+    }
+
+    /// <summary>
+    /// Gets the translation keys of several rules, in the same order.
+    /// </summary>
+    /// <param name="rules">The rules.</param>
+    /// <returns>The keys.</returns>
+    public static string[] GetKeys(IEnumerable<PasswordRule> rules)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+        return [.. rules.Select(GetKey)];
     }
 }

@@ -19,6 +19,7 @@ using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models.ValidationCode;
 using NSubstitute.ExceptionExtensions;
 using Microsoft.IdentityModel.Tokens;
+using Cause.SecurityManagement.Tests.TestHosting;
 
 namespace Cause.SecurityManagement.Tests.Controllers;
 
@@ -58,6 +59,7 @@ public class AuthenticationControllerTests
                     RequestServices = new ServiceCollection()
                         .AddSingleton(passwordSetupTokenValidator)
                         .AddSingleton(new AuthenticationRequestThrottle())
+                        .AddSingleton(TestPasswordRules.Create())
                         .BuildServiceProvider()
                 }
             }
@@ -203,7 +205,7 @@ public class AuthenticationControllerTests
     [Test]
     public async Task SomeUser_WhenChangingTemporaryPassword_ShouldUpdateIt()
     {
-        var somePassword = "aPassword";
+        var somePassword = "Valid-Passw0rd-1";
         var someUserId = Guid.NewGuid();
         var someRequest = new PasswordChangeRequest { NewPassword = somePassword };
         currentUserService.GetUserId().Returns(someUserId);
@@ -242,7 +244,7 @@ public class AuthenticationControllerTests
     {
         passwordSetupTokenValidator.TryConsumePresentedTokenAsync(Arg.Any<HttpContext>(), Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "aPassword" });
+        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" });
 
         result.Should().BeOfType<UnauthorizedResult>();
         await userAuthenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -253,7 +255,7 @@ public class AuthenticationControllerTests
     {
         userAuthenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "aPassword" });
+        var result = await controller.UpdatePassword(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" });
 
         result.Should().BeOfType<UnauthorizedResult>();
     }

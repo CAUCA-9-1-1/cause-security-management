@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using FluentValidation;
@@ -63,6 +64,7 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
     where TUserForEdition : UserForEdition
 {
     private const string SaveFailedKey = "users.edition.saveFailed";
+    private const string PasswordFieldName = $"{nameof(UserForEdition.Login)}.{nameof(UserLoginForEdition.Password)}";
 
     [HttpGet, Route("{userId:guid}")]
     [ProducesResponseType<UserForEdition>(StatusCodes.Status200OK)]
@@ -102,14 +104,14 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status500InternalServerError)]
     [SwaggerResponse(StatusCodes.Status200OK, "The user was created; the body is the new identifier", typeof(Guid))]
     [SwaggerResponse(StatusCodes.Status204NoContent, "The user was updated")]
-    [SwaggerResponse(StatusCodes.Status400BadRequest, "The body is missing or failed validation; the errors name the offending property paths", typeof(ValidationProblemDetails))]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "The body is missing or failed validation, or a new password does not meet the password rules; the errors name the offending property paths, and those of Login.Password are the translation keys of every unmet rule", typeof(ValidationProblemDetails))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not edit this user, or may not grant one of the requested groups")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "The identifier names a user that does not exist")]
     [SwaggerResponse(StatusCodes.Status500InternalServerError, "The save failed; detail carries a translation key")]
     [SwaggerOperation(
         Summary = "Creates or updates a user",
-        Description = "An empty identifier creates, a populated one updates; a create returns 200 with the new identifier, an update returns 204. The body is validated by the injected IValidator<TUserForEdition> before anything else runs; failures are RFC 7807 with the validator's own failure messages, which are plain FluentValidation text unless the host configures translation-key messages on its rules. Requires an authenticated caller allowed to edit the requested user and allowed to grant every requested group, checked on both creation and update.")]
+        Description = "An empty identifier creates, a populated one updates; a create returns 200 with the new identifier, an update returns 204. The body is validated by the injected IValidator<TUserForEdition> before anything else runs; failures are RFC 7807 with the validator's own failure messages, which are plain FluentValidation text unless the host configures translation-key messages on its rules. A non-blank Login.Password must also meet the password rules (by default at least 13 characters with a digit, a lower-case letter, an upper-case letter and a special character; a host can relax or disable them), and is reported under Login.Password with the translation key of every unmet rule; an empty password on update is not checked. Requires an authenticated caller allowed to edit the requested user and allowed to grant every requested group, checked on both creation and update.")]
     public virtual async Task<ActionResult> SaveAsync([FromBody] TUserForEdition user, CancellationToken cancellationToken)
     {
         if (user is null)
@@ -119,13 +121,18 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
         }
 
         var validation = await userValidator.ValidateAsync(user, cancellationToken);
-        if (!validation.IsValid)
+        foreach (var error in validation.Errors)
         {
-            foreach (var error in validation.Errors)
-            {
-                ModelState.AddModelError(error.PropertyName, error.ErrorMessage);
-            }
+            ModelState.AddModelError(error.PropertyName, error.ErrorMessage);
+        }
 
+        IReadOnlyList<PasswordRule> unmetPasswordRules = string.IsNullOrWhiteSpace(user.Login?.Password)
+            ? []
+            : HttpContext.GetUnmetPasswordRules(user.Login.Password);
+        this.AddPasswordRuleErrors(PasswordFieldName, unmetPasswordRules);
+
+        if (!validation.IsValid || unmetPasswordRules.Count > 0)
+        {
             return ValidationProblem(ModelState);
         }
 

@@ -302,6 +302,7 @@ public class UserManagementControllerPasswordThrottlingTests
             RequestServices = new ServiceCollection()
                 .AddSingleton(throttle)
                 .AddSingleton(currentUserService)
+                .AddSingleton(TestPasswordRules.Create())
                 .BuildServiceProvider(),
             User = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim(JwtRegisteredClaimNames.Sid, userId.ToString()), new Claim(ClaimTypes.Role, SecurityRoles.User)], "Test")),
@@ -323,8 +324,8 @@ public class UserManagementControllerPasswordThrottlingTests
         return new UserPassword
         {
             CurrentPassword = currentPassword,
-            Password = "newPassword",
-            PasswordConfirmation = "newPassword",
+            Password = "Valid-Passw0rd-1",
+            PasswordConfirmation = "Valid-Passw0rd-1",
         };
     }
 

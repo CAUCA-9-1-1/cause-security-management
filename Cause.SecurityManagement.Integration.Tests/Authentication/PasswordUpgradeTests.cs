@@ -248,14 +248,14 @@ public class PasswordUpgradeTests : IntegrationTestBase
         var builder = NewUser().WithPassword("Old-Pass-1!");
         var user = builder.Build();
 
-        await _userManagementService.ChangePasswordAsync(user.Id, "New-Pass-2!", false, builder.PlainPassword);
+        await _userManagementService.ChangePasswordAsync(user.Id, "New-Passw0rd-2!", false, builder.PlainPassword);
         var afterChange = ReadStoredPassword(user.Id);
         Context.ChangeTracker.Clear();
         await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "Recovered-Pass-3!");
         var afterRecovery = ReadStoredPassword(user.Id);
 
         afterChange.Should().HaveLength(NewFormatLength).And.StartWith(NewFormatPrefix);
-        (await PasswordVerifiesAsync(afterChange, "New-Pass-2!")).Should().BeTrue();
+        (await PasswordVerifiesAsync(afterChange, "New-Passw0rd-2!")).Should().BeTrue();
         afterRecovery.Should().HaveLength(NewFormatLength).And.StartWith(NewFormatPrefix);
         (await PasswordVerifiesAsync(afterRecovery, "Recovered-Pass-3!")).Should().BeTrue();
     }

@@ -135,7 +135,7 @@ public class UserLoginFlowTests : IntegrationTestBase
         // Configure current user so ChangePassword knows who is changing
         CurrentUserService.UserId = user.Id;
 
-        var changed = await _authenticator.ChangePasswordAsync("NewPass1!");
+        var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
         changed.Should().BeTrue();
 
         // Re-login with the new password should succeed and not require password change

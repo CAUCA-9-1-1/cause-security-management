@@ -20,9 +20,10 @@ public class UserAuthenticator<TUser>(
     IUserTokenGenerator userTokenGenerator,
     IOptions<SecurityConfiguration> configuration,
     IPasswordHashService passwordHashService,
+    IPasswordRuleValidator passwordRuleValidator,
     IEmailForUserModificationSender emailSender = null,
     ILogger<UserAuthenticator<TUser>> logger = null)
-    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, passwordHashService, logger), IUserAuthenticator
+    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, passwordHashService, passwordRuleValidator, logger), IUserAuthenticator
     where TUser : User, new()
 {
     private readonly SecurityConfiguration configuration = configuration.Value;

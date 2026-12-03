@@ -33,6 +33,7 @@ public class UserAuthenticatorPasswordUpgradeTests
     private IOptions<SecurityConfiguration> configuration;
     private ILogger<UserAuthenticator<User>> logger;
     private PasswordHashService passwordHashService;
+    private IPasswordRuleValidator passwordRuleValidator;
 
     [SetUp]
     public void SetUp()
@@ -47,6 +48,7 @@ public class UserAuthenticatorPasswordUpgradeTests
         configuration = Options.Create(new SecurityConfiguration { PackageName = PackageName, Issuer = "someIssuer" });
         logger = Substitute.For<ILogger<UserAuthenticator<User>>>();
         passwordHashService = new PasswordHashService(formatPolicy, configuration, 1_000);
+        passwordRuleValidator = new PasswordRuleValidator(Options.Create(new PasswordRuleOptions()));
     }
 
     private UserAuthenticator<User> CreateService(IPasswordHashService hashService = null)
@@ -60,6 +62,7 @@ public class UserAuthenticatorPasswordUpgradeTests
             userTokenGenerator,
             configuration,
             hashService ?? passwordHashService,
+            passwordRuleValidator,
             logger: logger);
     }
 
