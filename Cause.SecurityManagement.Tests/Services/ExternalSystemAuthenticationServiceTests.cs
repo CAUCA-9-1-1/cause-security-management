@@ -14,7 +14,10 @@ using AwesomeAssertions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
+using Cause.SecurityManagement.Core.Services.Secrets;
+using Cause.SecurityManagement.Models.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 using NUnit.Framework;
 
@@ -26,6 +29,8 @@ namespace Cause.SecurityManagement.Tests.Services
         private IExternalSystemRepository repository;
         private ITokenReader reader;
         private ITokenGenerator generator;
+        private IStoredSecretFormatPolicy formatPolicy;
+        private SecurityConfiguration configuration;
         private ExternalSystemAuthenticationService service;
 
         [SetUp]
@@ -34,7 +39,10 @@ namespace Cause.SecurityManagement.Tests.Services
             repository = Substitute.For<IExternalSystemRepository>();
             reader = Substitute.For<ITokenReader>();
             generator = Substitute.For<ITokenGenerator>();
-            service = new ExternalSystemAuthenticationService(repository, reader, generator);
+            formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
+            formatPolicy.WritesNewFormats.Returns(false);
+            configuration = new SecurityConfiguration { RefreshTokenCanExpire = true };
+            service = new ExternalSystemAuthenticationService(repository, reader, generator, formatPolicy, Options.Create(configuration));
         }
 
         [Test]
@@ -92,7 +100,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var secondSystemId = Guid.NewGuid();
             var duplicate = new DuplicateApiKeyException([firstSystemId, secondSystemId]);
             var logger = new CapturingLogger<ExternalSystemAuthenticationService>();
-            var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, logger);
+            var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, formatPolicy, Options.Create(configuration), logger);
             repository.GetByApiKeyAsync(sharedApiKey, Arg.Any<CancellationToken>()).ThrowsAsync(duplicate);
 
             var act = () => serviceWithLogger.LoginAsync(sharedApiKey);
@@ -118,6 +126,137 @@ namespace Cause.SecurityManagement.Tests.Services
 
             (await act.Should().ThrowAsync<InvalidTokenUserException>()).Which.UserId.Should().Be(systemId.ToString());
             await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task PolicyWritingNewFormats_WhenLoggingIn_ShouldStoreHashedTokensAndReturnTheClearOnes()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = StoredSecret.Hash("known-key") };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            generator.GenerateAccessToken(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>()).Returns("clear-access");
+            generator.GenerateRefreshToken().Returns("clear-refresh");
+
+            var (token, _) = await service.LoginAsync("known-key");
+
+            token.AccessToken.Should().Be("clear-access");
+            token.RefreshToken.Should().Be("clear-refresh");
+            await repository.Received(1).AddTokenAsync(
+                Arg.Is<ExternalSystemToken>(stored => stored != token
+                    && stored.AccessToken == StoredSecret.Hash("clear-access")
+                    && stored.RefreshToken == StoredSecret.Hash("clear-refresh")),
+                Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task PolicyNotWritingNewFormats_WhenLoggingIn_ShouldStoreTheTokensAsIsAndLeaveTheKeyAlone()
+        {
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            generator.GenerateAccessToken(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>()).Returns("clear-access");
+            generator.GenerateRefreshToken().Returns("clear-refresh");
+
+            await service.LoginAsync("known-key");
+
+            someExternalSystem.ApiKey.Should().Be("known-key");
+            await repository.Received(1).AddTokenAsync(
+                Arg.Is<ExternalSystemToken>(stored => stored.AccessToken == "clear-access" && stored.RefreshToken == "clear-refresh"),
+                Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task KeyStoredAsIs_WhenLoggingInWithAPolicyWritingNewFormats_ShouldReplaceTheKeyByItsHashBeforeTheSingleSave()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            string keyWhenSaving = null;
+            repository.AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>())
+                .Returns(_ =>
+                {
+                    keyWhenSaving = someExternalSystem.ApiKey;
+                    return Task.CompletedTask;
+                });
+
+            await service.LoginAsync("known-key");
+
+            keyWhenSaving.Should().Be(StoredSecret.Hash("known-key"));
+            await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task KeyAlreadyHashed_WhenLoggingIn_ShouldNotChangeIt()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var storedKey = StoredSecret.Hash("known-key");
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = storedKey };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+
+            await service.LoginAsync("known-key");
+
+            someExternalSystem.ApiKey.Should().Be(storedKey);
+        }
+
+        [TestCase(true, 1)]
+        [TestCase(false, 0)]
+        public async Task SuccessfulLogin_WhenRefreshTokensCanOrCannotExpire_ShouldPurgeExpiredRowsOnlyWhenTheyCanExpire(bool refreshTokenCanExpire, int expectedPurges)
+        {
+            configuration.RefreshTokenCanExpire = refreshTokenCanExpire;
+            var someExternalSystem = new ExternalSystem { Name = "asdf" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            var before = DateTime.Now;
+
+            await service.LoginAsync("known-key");
+
+            await repository.Received(expectedPurges).RemoveExpiredTokensAsync(
+                someExternalSystem.Id,
+                Arg.Is<DateTime>(now => now >= before && now <= DateTime.Now),
+                Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task UnknownKey_WhenLoggingIn_ShouldNotPurgeAnything()
+        {
+            repository.GetByApiKeyAsync("unknown", Arg.Any<CancellationToken>()).Returns((ExternalSystem)null);
+
+            await service.LoginAsync("unknown");
+
+            await repository.DidNotReceive().RemoveExpiredTokensAsync(Arg.Any<Guid>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task SessionStoredAsIs_WhenRefreshingWithAPolicyWritingNewFormats_ShouldConvertTheRowInTheSameSave()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var systemId = Guid.NewGuid();
+            var row = new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "old-access", RefreshToken = "clear-refresh" };
+            reader.GetSidFromExpiredToken("old-access").Returns(systemId.ToString());
+            repository.GetCurrentTokenAsync(systemId, "clear-refresh", Arg.Any<CancellationToken>()).Returns(row);
+            repository.GetByIdAsync(systemId, Arg.Any<CancellationToken>()).Returns(new ExternalSystem { Id = systemId, Name = "asdf" });
+            generator.GenerateAccessToken(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>()).Returns("new-access");
+
+            var newAccessToken = await service.RefreshAccessTokenAsync("old-access", "clear-refresh");
+
+            newAccessToken.Should().Be("new-access");
+            row.AccessToken.Should().Be(StoredSecret.Hash("new-access"));
+            row.RefreshToken.Should().Be(StoredSecret.Hash("clear-refresh"));
+            await repository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task SessionStoredAsIs_WhenRefreshingBeforeTheUpgradeDate_ShouldKeepTheRowAsIs()
+        {
+            var systemId = Guid.NewGuid();
+            var row = new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "old-access", RefreshToken = "clear-refresh" };
+            reader.GetSidFromExpiredToken("old-access").Returns(systemId.ToString());
+            repository.GetCurrentTokenAsync(systemId, "clear-refresh", Arg.Any<CancellationToken>()).Returns(row);
+            repository.GetByIdAsync(systemId, Arg.Any<CancellationToken>()).Returns(new ExternalSystem { Id = systemId, Name = "asdf" });
+            generator.GenerateAccessToken(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>()).Returns("new-access");
+
+            await service.RefreshAccessTokenAsync("old-access", "clear-refresh");
+
+            row.AccessToken.Should().Be("new-access");
+            row.RefreshToken.Should().Be("clear-refresh");
         }
 
         private sealed class CapturingLogger<T> : ILogger<T>

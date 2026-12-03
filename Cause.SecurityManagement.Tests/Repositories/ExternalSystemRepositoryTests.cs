@@ -5,6 +5,7 @@ using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Models;
 using Microsoft.EntityFrameworkCore;
 using NUnit.Framework;
@@ -225,6 +226,102 @@ namespace Cause.SecurityManagement.Tests.Repositories
             var exception = (await act.Should().ThrowAsync<DuplicateApiKeyException>()).Which;
             exception.ExternalSystemIds.Should().BeEquivalentTo([firstExternalSystem.Id, secondExternalSystem.Id]);
             exception.Message.Should().NotContain(apiKey);
+        }
+
+        [Test]
+        public async Task KeyStoredHashed_GetByApiKeyWithTheClearKey_ShouldReturnSystem()
+        {
+            var system = new ExternalSystem { ApiKey = StoredSecret.Hash("some-api-key"), IsActive = true };
+            context.ExternalSystems.Add(system);
+            context.SaveChanges();
+
+            var externalSystem = await repository.GetByApiKeyAsync("some-api-key");
+
+            externalSystem.Should().BeSameAs(system);
+        }
+
+        [Test]
+        public async Task KeyStoredHashed_GetByApiKeyWithTheStoredValue_ShouldReturnNull()
+        {
+            var storedKey = StoredSecret.Hash("some-api-key");
+            context.ExternalSystems.Add(new ExternalSystem { ApiKey = storedKey, IsActive = true });
+            context.SaveChanges();
+
+            var externalSystem = await repository.GetByApiKeyAsync(storedKey);
+
+            externalSystem.Should().BeNull();
+        }
+
+        [Test]
+        public async Task KeyStoredAsIsWithThePrefix_GetByApiKeyWithTheSameValue_ShouldReturnNull()
+        {
+            var prefixedKey = StoredSecret.Prefix + "not-really-a-hash";
+            context.ExternalSystems.Add(new ExternalSystem { ApiKey = prefixedKey, IsActive = true });
+            context.SaveChanges();
+
+            var externalSystem = await repository.GetByApiKeyAsync(prefixedKey);
+
+            externalSystem.Should().BeNull();
+        }
+
+        [Test]
+        public async Task SystemWithoutAKey_GetByApiKey_ShouldNeverMatchIt()
+        {
+            context.ExternalSystems.Add(new ExternalSystem { ApiKey = null, IsActive = true });
+            context.SaveChanges();
+
+            var externalSystem = await repository.GetByApiKeyAsync("some-api-key");
+
+            externalSystem.Should().BeNull();
+        }
+
+        [Test]
+        public async Task OneKeyStoredHashedAndOneAsIs_GetByApiKeyWithTheSameKey_ShouldThrowDuplicateApiKeyException()
+        {
+            context.ExternalSystems.AddRange(
+                new ExternalSystem { ApiKey = StoredSecret.Hash("some-api-key"), IsActive = true },
+                new ExternalSystem { ApiKey = "some-api-key", IsActive = true });
+            context.SaveChanges();
+
+            var act = () => repository.GetByApiKeyAsync("some-api-key");
+
+            await act.Should().ThrowAsync<DuplicateApiKeyException>();
+        }
+
+        [Test]
+        public async Task KeyDifferingOnlyByCase_GetByApiKey_ShouldReturnNull()
+        {
+            context.ExternalSystems.Add(new ExternalSystem { ApiKey = "Some-Api-Key", IsActive = true });
+            context.SaveChanges();
+
+            var externalSystem = await repository.GetByApiKeyAsync("some-api-key");
+
+            externalSystem.Should().BeNull();
+        }
+
+        [Test]
+        public async Task SessionRowsStoredHashedAndAsIs_GetCurrentToken_ShouldFindEachByItsClearRefreshToken()
+        {
+            var systemId = Guid.NewGuid();
+            var hashedRow = new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "a1", RefreshToken = StoredSecret.Hash("refresh-one") };
+            var clearRow = new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "a2", RefreshToken = "refresh-two" };
+            context.ExternalSystemTokens.AddRange(hashedRow, clearRow);
+            context.SaveChanges();
+
+            (await repository.GetCurrentTokenAsync(systemId, "refresh-one")).Should().BeSameAs(hashedRow);
+            (await repository.GetCurrentTokenAsync(systemId, "refresh-two")).Should().BeSameAs(clearRow);
+        }
+
+        [Test]
+        public async Task SessionRows_GetCurrentTokenWithTheStoredHashOrAnotherSystem_ShouldReturnNull()
+        {
+            var systemId = Guid.NewGuid();
+            var storedRefreshToken = StoredSecret.Hash("refresh-one");
+            context.ExternalSystemTokens.Add(new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "a1", RefreshToken = storedRefreshToken });
+            context.SaveChanges();
+
+            (await repository.GetCurrentTokenAsync(systemId, storedRefreshToken)).Should().BeNull();
+            (await repository.GetCurrentTokenAsync(Guid.NewGuid(), "refresh-one")).Should().BeNull();
         }
 
         [Test]

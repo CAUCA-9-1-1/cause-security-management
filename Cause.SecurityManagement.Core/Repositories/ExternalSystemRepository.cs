@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.EntityFrameworkCore;
 
 namespace Cause.SecurityManagement.Core.Repositories
@@ -30,12 +31,16 @@ namespace Cause.SecurityManagement.Core.Repositories
             if (string.IsNullOrWhiteSpace(apiKey))
                 return null;
 
-            var matchingExternalSystems = await context.ExternalSystems
-                .Where(externalSystem => externalSystem.ApiKey == apiKey && externalSystem.IsActive
+            var candidates = await context.ExternalSystems
+                .Where(externalSystem => externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .WhereStoredSecretMatches(externalSystem => externalSystem.ApiKey, apiKey)
                 .OrderBy(externalSystem => externalSystem.Id)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
+            var matchingExternalSystems = candidates
+                .Where(externalSystem => StoredSecret.Matches(externalSystem.ApiKey, apiKey))
+                .ToList();
 
             if (matchingExternalSystems.Count > 1)
             {
@@ -68,10 +73,30 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .FirstOrDefaultAsync(system => system.Id == idExternalSystem && system.IsActive, cancellationToken);
         }
 
-        public Task<ExternalSystemToken> GetCurrentTokenAsync(Guid idExternalSystem, string refreshToken, CancellationToken cancellationToken = default)
+        public async Task<ExternalSystemToken> GetCurrentTokenAsync(Guid idExternalSystem, string refreshToken, CancellationToken cancellationToken = default)
         {
-            return context.ExternalSystemTokens
-                .FirstOrDefaultAsync(t => t.IdExternalSystem == idExternalSystem && t.RefreshToken == refreshToken, cancellationToken);
+            var candidates = await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem)
+                .WhereStoredSecretMatches(externalSystemToken => externalSystemToken.RefreshToken, refreshToken)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return candidates.FirstOrDefault(externalSystemToken => StoredSecret.Matches(externalSystemToken.RefreshToken, refreshToken));
+        }
+
+        public async Task RemoveExpiredTokensAsync(Guid idExternalSystem, DateTime now, CancellationToken cancellationToken = default)
+        {
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem && externalSystemToken.ExpiresOn < now)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public async Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default)
+        {
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
         }
 
         public Task SaveChangesAsync(CancellationToken cancellationToken = default)

@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using NUnit.Framework;
 
@@ -81,7 +82,7 @@ public class ExternalSystemLoginTests : IntegrationTestBase
 
         token.Should().NotBeNull();
         var tokenExists = Context.ExternalSystemTokens
-            .Any(t => t.IdExternalSystem == system.Id && t.RefreshToken == token!.RefreshToken);
+            .Any(t => t.IdExternalSystem == system.Id && t.RefreshToken == StoredSecret.Hash(token!.RefreshToken));
         tokenExists.Should().BeTrue();
     }
 
