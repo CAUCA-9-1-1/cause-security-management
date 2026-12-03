@@ -6,6 +6,15 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Authentication.Throttling;
 
+/// <summary>
+/// Limits the checks of validation codes per user and code type: a code is spent after 5 failed checks, and after
+/// 10 failed checks within one hour every check is refused until the hour has passed. The instance registered by
+/// <c>InjectSecurityServices</c> is a singleton shared by the library flows and the host.
+/// </summary>
+/// <remarks>
+/// These limits stay on when <see cref="SecurityManagementOptions.DisableAuthenticationThrottling"/> is called.
+/// They are kept per process and are not configurable.
+/// </remarks>
 public sealed class ValidationCodeAttemptLimiter : IDisposable
 {
     internal const int MaximumFailuresPerCode = 5;
@@ -22,6 +31,9 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
     private readonly BoundedAttemptStore<CodeAttempts> attempts;
     private readonly BoundedAttemptStore<CodeIssuances> issuances;
 
+    /// <summary>Creates a limiter with its own empty counters.</summary>
+    /// <param name="timeProvider">The clock of the limits; <see cref="TimeProvider.System"/> when <c>null</c>.</param>
+    /// <param name="logger">The logger of the limit warnings; no logging when <c>null</c>.</param>
     public ValidationCodeAttemptLimiter(TimeProvider timeProvider = null, ILogger<ValidationCodeAttemptLimiter> logger = null)
     {
         this.timeProvider = timeProvider ?? TimeProvider.System;
@@ -30,7 +42,19 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
         issuances = new BoundedAttemptStore<CodeIssuances>("validation code issuance", MaximumTrackedCodes, this.logger);
     }
 
-    internal ValidationCodeAttempt BeginAttempt(Guid userId, ValidationCodeType type, bool codeCanBeDeleted)
+    /// <summary>
+    /// Records a check of a validation code before the code is compared. Each attempt counts as a failure until
+    /// <see cref="RecordSuccess"/> is called.
+    /// </summary>
+    /// <param name="userId">The user who submitted the code.</param>
+    /// <param name="type">The type of the code.</param>
+    /// <param name="codeCanBeDeleted">
+    /// <c>true</c> when the caller deletes the code once <see cref="ValidationCodeAttempt.ExhaustsCode"/> is reached;
+    /// <c>false</c> when it cannot (an external validator), in which case checks are refused until
+    /// <see cref="RecordNewCode"/> is called or the code lifetime has passed.
+    /// </param>
+    /// <returns>Whether the code may be checked, and whether this attempt spends the code or reaches the hourly cap.</returns>
+    public ValidationCodeAttempt BeginAttempt(Guid userId, ValidationCodeType type, bool codeCanBeDeleted)
     {
         var now = timeProvider.GetUtcNow();
         return attempts.Update(KeyOf(userId, type), () => new CodeAttempts(), state =>
@@ -54,12 +78,18 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
         });
     }
 
-    internal void RecordSuccess(Guid userId, ValidationCodeType type)
+    /// <summary>Records that a code was valid, which clears the user's failures for that code type.</summary>
+    /// <param name="userId">The user who submitted the code.</param>
+    /// <param name="type">The type of the code.</param>
+    public void RecordSuccess(Guid userId, ValidationCodeType type)
     {
         attempts.Remove(KeyOf(userId, type));
     }
 
-    internal void RecordNewCode(Guid userId, ValidationCodeType type)
+    /// <summary>Records that a new code was issued, which restarts the 5 failures allowed per code; the hourly cap is kept.</summary>
+    /// <param name="userId">The user who received the code.</param>
+    /// <param name="type">The type of the code.</param>
+    public void RecordNewCode(Guid userId, ValidationCodeType type)
     {
         attempts.Update(KeyOf(userId, type), () => new CodeAttempts(), state =>
         {
@@ -93,6 +123,7 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
         return isAllowed;
     }
 
+    /// <summary>Releases the caches that hold the counters.</summary>
     public void Dispose()
     {
         attempts.Dispose();

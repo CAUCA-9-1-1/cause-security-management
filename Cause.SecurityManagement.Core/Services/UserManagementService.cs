@@ -3,6 +3,8 @@ using Cause.SecurityManagement.Models.DataTransferObjects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Models.Configuration;
@@ -176,18 +178,28 @@ namespace Cause.SecurityManagement.Core.Services
             if (user == null)
                 return false;
 
-            if (SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange)
-            {
-                if (string.IsNullOrEmpty(currentPassword))
-                    return false;
-
-                var encodedCurrentPassword = new PasswordGenerator().EncodePassword(currentPassword, SecurityConfiguration.PackageName);
-                if (user.Password != encodedCurrentPassword)
-                    return false;
-            }
+            if (!CurrentPasswordIsAccepted(user, currentPassword))
+                return false;
 
             await SaveNewPasswordAsync(user, newPassword, userMustResetPasswordAtNextLogin, keptAccessToken, cancellationToken).ConfigureAwait(false);
             return true;
+        }
+
+        private bool CurrentPasswordIsAccepted(TUser user, string currentPassword)
+        {
+            if (string.IsNullOrEmpty(currentPassword))
+                return SecurityManagementOptions.MissingCurrentPasswordIsAccepted(TimeProvider.System.GetUtcNow());
+
+            var encodedCurrentPassword = new PasswordGenerator().EncodePassword(currentPassword, SecurityConfiguration.PackageName);
+            return EncodedPasswordsAreEqual(user.Password, encodedCurrentPassword);
+        }
+
+        private static bool EncodedPasswordsAreEqual(string storedPassword, string encodedPassword)
+        {
+            if (storedPassword == null)
+                return false;
+
+            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(storedPassword), Encoding.UTF8.GetBytes(encodedPassword));
         }
 
         public virtual async Task<bool> ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)

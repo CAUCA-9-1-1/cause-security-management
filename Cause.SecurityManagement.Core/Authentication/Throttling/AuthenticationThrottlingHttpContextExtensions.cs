@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Net;
@@ -42,12 +41,6 @@ internal static class AuthenticationThrottlingHttpContextExtensions
 
         var sid = httpContext.User?.Claims.FirstOrDefault(claim => claim.Type == JwtRegisteredClaimNames.Sid)?.Value;
         return Guid.TryParse(sid, out var userId) ? userId : Guid.Empty;
-    }
-
-    public static void SetRetryAfter(this HttpResponse response, ThrottleDecision decision)
-    {
-        var seconds = Math.Max(1, (long)Math.Ceiling(decision.RetryAfter.TotalSeconds));
-        response.Headers.RetryAfter = seconds.ToString(CultureInfo.InvariantCulture);
     }
 
     public static IResult TooManyRequests(this HttpContext httpContext, ThrottleDecision decision)

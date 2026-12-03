@@ -10,22 +10,29 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Authentication.Throttling;
 
+/// <summary>
+/// Holds the in-memory request limits of the authentication flows. The instance registered by
+/// <c>InjectSecurityServices</c> is a singleton shared by the library endpoints and the host, so a host
+/// that calls these methods from its own flows consumes the same budget as the library endpoints.
+/// </summary>
+/// <remarks>
+/// Every public method answers "allowed", or does nothing, when <see cref="SecurityManagementOptions.AuthenticationThrottlingIsEnabled"/>
+/// is <c>false</c>, except <see cref="RecordFailedAccountRecoveryValidation"/>, which only logs and refuses nothing.
+/// Limits are kept per process and are not configurable.
+/// </remarks>
 public sealed class AuthenticationRequestThrottle : IDisposable
 {
     internal const int MaximumAccountRecoveryRequests = 2;
     internal const int MaximumAccountRecoveryValidations = 10;
     internal const int MaximumValidationCodeResends = 2;
-    internal const int MaximumFailedLogons = 5;
+    internal const int MaximumFailedLogons = FailureSlowdown.MaximumFailures;
     internal const int UserNameFailureAlertThreshold = 10;
     internal const int RecoveryValidationFailureAlertThreshold = 200;
     private const long DefaultMaximumEntriesPerStore = 100_000;
     private const int IPv6PrefixBytes = 8;
     private static readonly TimeSpan RequestWindow = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan FailedLogonWindow = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan FailedLogonWindow = FailureSlowdown.FailureWindow;
     private static readonly TimeSpan LogonLockDuration = TimeSpan.FromMinutes(15);
-    private static readonly TimeSpan FirstSlowedLogonInterval = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan MaximumSlowedLogonInterval = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan RepeatedSlowdownMemory = TimeSpan.FromHours(1);
     private const string EmptyFoldedKey = "-";
     private static readonly TimeSpan MonitoringWindow = TimeSpan.FromHours(1);
     private static int unprocessedForwardedHeadersReported;
@@ -33,7 +40,8 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     private readonly TimeProvider timeProvider;
     private readonly ILogger logger;
     private readonly BoundedAttemptStore<LogonAttempts> clientAddressLogons;
-    private readonly BoundedAttemptStore<UserNameLogons> userNameLogons;
+    private readonly FailureSlowdown userNameLogons;
+    private readonly FailureSlowdown currentPasswordChecks;
     private readonly BoundedAttemptStore<RequestAttempts> accountRecoveries;
     private readonly BoundedAttemptStore<RequestAttempts> accountRecoveryValidations;
     private readonly BoundedAttemptStore<RequestAttempts> validationCodeResends;
@@ -42,6 +50,9 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     private readonly SlidingWindowLog recoveryValidationFailures = new(MonitoringWindow);
     private bool recoveryValidationFailuresReported;
 
+    /// <summary>Creates a throttle with its own empty limits.</summary>
+    /// <param name="timeProvider">The clock of the limits; <see cref="TimeProvider.System"/> when <c>null</c>.</param>
+    /// <param name="logger">The logger of the limit warnings; no logging when <c>null</c>.</param>
     public AuthenticationRequestThrottle(TimeProvider timeProvider = null, ILogger<AuthenticationRequestThrottle> logger = null)
         : this(timeProvider, logger, DefaultMaximumEntriesPerStore)
     {
@@ -52,7 +63,8 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.logger = (ILogger)logger ?? NullLogger.Instance;
         clientAddressLogons = new BoundedAttemptStore<LogonAttempts>("logon by client address", maximumEntriesPerStore, this.logger);
-        userNameLogons = new BoundedAttemptStore<UserNameLogons>("logon by user name", maximumEntriesPerStore, this.logger);
+        userNameLogons = new FailureSlowdown("logon by user name", maximumEntriesPerStore, this.logger);
+        currentPasswordChecks = new FailureSlowdown("current password check", maximumEntriesPerStore, this.logger);
         accountRecoveries = new BoundedAttemptStore<RequestAttempts>("account recovery", maximumEntriesPerStore, this.logger);
         accountRecoveryValidations = new BoundedAttemptStore<RequestAttempts>("account recovery validation", maximumEntriesPerStore, this.logger);
         validationCodeResends = new BoundedAttemptStore<RequestAttempts>("validation code resend", maximumEntriesPerStore, this.logger);
@@ -64,21 +76,36 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         Interlocked.Exchange(ref unprocessedForwardedHeadersReported, 0);
     }
 
-    internal ThrottleDecision TryStartAccountRecovery(string usernameOrEmail)
+    /// <summary>
+    /// Records an account recovery request for a user name or email, at most 2 within 10 minutes per key.
+    /// Keys are compared on their letters and digits only, without case or accents.
+    /// </summary>
+    /// <param name="usernameOrEmail">The user name or email submitted by the client.</param>
+    /// <returns>An allowed decision, or a refused one whose <see cref="ThrottleDecision.RetryAfter"/> gives the wait.</returns>
+    public ThrottleDecision TryStartAccountRecovery(string usernameOrEmail)
     {
         var normalizedKey = Normalize(usernameOrEmail);
         return TryRecordRequest(accountRecoveries, normalizedKey, MaximumAccountRecoveryRequests,
             () => logger.LogWarning("Account recovery requests were throttled. Key fingerprint: {KeyFingerprint}.", TokenFingerprint.Of(normalizedKey)));
     }
 
-    internal ThrottleDecision TryValidateAccountRecovery(string usernameOrEmail)
+    /// <summary>
+    /// Records an account recovery code validation for a user name or email, at most 10 within 10 minutes per key.
+    /// Keys are compared on their letters and digits only, without case or accents.
+    /// </summary>
+    /// <param name="usernameOrEmail">The user name or email submitted by the client.</param>
+    /// <returns>An allowed decision, or a refused one whose <see cref="ThrottleDecision.RetryAfter"/> gives the wait.</returns>
+    public ThrottleDecision TryValidateAccountRecovery(string usernameOrEmail)
     {
         var normalizedKey = Normalize(usernameOrEmail);
         return TryRecordRequest(accountRecoveryValidations, normalizedKey, MaximumAccountRecoveryValidations,
             () => logger.LogWarning("Account recovery validations were throttled. Key fingerprint: {KeyFingerprint}.", TokenFingerprint.Of(normalizedKey)));
     }
 
-    internal ThrottleDecision TryResendValidationCode(Guid userId)
+    /// <summary>Records a validation code resend for a user, at most 2 within 10 minutes per user.</summary>
+    /// <param name="userId">The user; <see cref="Guid.Empty"/> is never limited.</param>
+    /// <returns>An allowed decision, or a refused one whose <see cref="ThrottleDecision.RetryAfter"/> gives the wait.</returns>
+    public ThrottleDecision TryResendValidationCode(Guid userId)
     {
         if (userId == Guid.Empty)
             return ThrottleDecision.Allowed;
@@ -87,7 +114,11 @@ public sealed class AuthenticationRequestThrottle : IDisposable
             () => logger.LogWarning("Validation code resends were throttled. User id: {UserId}.", userId));
     }
 
-    internal void RecordFailedAccountRecoveryValidation()
+    /// <summary>
+    /// Records a failed account recovery code validation for the process-wide monitoring signal: an error is logged
+    /// once when more than 200 fail within one hour. It refuses nothing, so it stays active when throttling is disabled.
+    /// </summary>
+    public void RecordFailedAccountRecoveryValidation()
     {
         var now = timeProvider.GetUtcNow();
         bool mustReport;
@@ -139,18 +170,7 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         if (reservation.ReservedAt is not { } reservedAt)
             return;
 
-        userNameLogons.Update(Normalize(userName), () => new UserNameLogons(), state =>
-        {
-            state.Failures.RemoveOne(reservedAt);
-            if (state.LastSlowdownChange is { } change && change.ReservedAt == reservedAt)
-            {
-                state.Interval = change.PreviousInterval;
-                state.NextAttemptAllowedAt = change.PreviousNextAttemptAllowedAt;
-                state.LastSlowedAttemptAt = change.PreviousLastSlowedAttemptAt;
-                state.LastSlowdownChange = null;
-            }
-            return AttemptStoreUpdate<bool>.Kept(true);
-        });
+        userNameLogons.Release(Normalize(userName), reservedAt);
         if (LogonLockByClientAddressIsActive)
             ReleaseClientAddressLogon(userName, clientAddress, reservedAt);
     }
@@ -172,6 +192,63 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         clientAddressLogons.Remove(LogonKeyOf(userName, clientAddress));
     }
 
+    /// <summary>
+    /// Reserves a current-password check for a user, with the same slowdown as the logon: 5 checks are accepted,
+    /// then one check after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes.
+    /// A reserved check counts as a failure until <see cref="RecordSuccessfulCurrentPasswordCheck"/> or
+    /// <see cref="ReleaseCurrentPasswordCheck"/>; 15 minutes without a failure ends the slowdown. The counter is
+    /// separate from the logon one.
+    /// </summary>
+    /// <param name="userId">The user whose current password is checked.</param>
+    /// <returns>A reserved decision to pass to <see cref="ReleaseCurrentPasswordCheck"/>, or a refused one whose
+    /// <see cref="ThrottleDecision.RetryAfter"/> gives the wait; the password must not be checked when refused.</returns>
+    public ThrottleDecision TryBeginCurrentPasswordCheck(Guid userId)
+    {
+        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled)
+            return ThrottleDecision.Allowed;
+
+        return currentPasswordChecks.TryReserve(CurrentPasswordCheckKeyOf(userId), timeProvider.GetUtcNow());
+    }
+
+    /// <summary>
+    /// Gives back a check reserved by <see cref="TryBeginCurrentPasswordCheck"/> that could not be completed,
+    /// for example when the check threw, so that it does not count as a failure.
+    /// </summary>
+    /// <param name="userId">The user of the reservation.</param>
+    /// <param name="reservation">The decision returned by <see cref="TryBeginCurrentPasswordCheck"/>.</param>
+    public void ReleaseCurrentPasswordCheck(Guid userId, ThrottleDecision reservation)
+    {
+        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled || reservation.ReservedAt is not { } reservedAt)
+            return;
+
+        currentPasswordChecks.Release(CurrentPasswordCheckKeyOf(userId), reservedAt);
+    }
+
+    /// <summary>
+    /// Records that a reserved current-password check failed. A warning with the user id, never the password,
+    /// is logged when the slowdown starts.
+    /// </summary>
+    /// <param name="userId">The user whose current password was wrong.</param>
+    public void RecordFailedCurrentPasswordCheck(Guid userId)
+    {
+        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled)
+            return;
+
+        if (currentPasswordChecks.TryMarkSlowdownStartReported(CurrentPasswordCheckKeyOf(userId)))
+            logger.LogWarning("Current password checks are slowed down after {FailedChecks} failures within {WindowMinutes} minutes, starting at one attempt every {IntervalSeconds} seconds. User id: {UserId}.",
+                FailureSlowdown.MaximumFailures, FailureSlowdown.FailureWindow.TotalMinutes, FailureSlowdown.FirstInterval.TotalSeconds, userId);
+    }
+
+    /// <summary>Records that a current-password check succeeded, which clears the user's counter and slowdown.</summary>
+    /// <param name="userId">The user whose current password was right.</param>
+    public void RecordSuccessfulCurrentPasswordCheck(Guid userId)
+    {
+        if (!SecurityManagementOptions.AuthenticationThrottlingIsEnabled)
+            return;
+
+        currentPasswordChecks.Remove(CurrentPasswordCheckKeyOf(userId));
+    }
+
     internal static string FormatAddress(IPAddress clientAddress)
     {
         if (clientAddress == null)
@@ -186,10 +263,12 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         return new IPAddress(bytes) + "/64";
     }
 
+    /// <summary>Releases the caches that hold the limits.</summary>
     public void Dispose()
     {
         clientAddressLogons.Dispose();
         userNameLogons.Dispose();
+        currentPasswordChecks.Dispose();
         accountRecoveries.Dispose();
         accountRecoveryValidations.Dispose();
         validationCodeResends.Dispose();
@@ -204,59 +283,7 @@ public sealed class AuthenticationRequestThrottle : IDisposable
 
     private ThrottleDecision TryReserveUserNameLogon(string userName, DateTimeOffset now)
     {
-        return userNameLogons.Update(Normalize(userName), () => new UserNameLogons(), state =>
-        {
-            EndSlowdownWhenWindowHasPassed(state, now);
-            if (state.Interval.HasValue)
-                return TryReserveSlowedLogon(state, now);
-
-            state.Failures.Add(now);
-            if (state.RememberedUntil > now)
-            {
-                ApplyInterval(state, now, state.RememberedInterval.Value);
-                return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), SlowedEntryRetention, MaximumFailedLogons, atLimit: true);
-            }
-
-            var failures = state.Failures.Count(now);
-            if (failures >= MaximumFailedLogons)
-                ApplyInterval(state, now, FirstSlowedLogonInterval);
-            var retention = failures >= MaximumFailedLogons ? SlowedEntryRetention : FailedLogonWindow;
-            return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), retention, failures, failures >= MaximumFailedLogons);
-        });
-    }
-
-    private static AttemptStoreUpdate<ThrottleDecision> TryReserveSlowedLogon(UserNameLogons state, DateTimeOffset now)
-    {
-        if (state.NextAttemptAllowedAt > now)
-            return AttemptStoreUpdate<ThrottleDecision>.Kept(ThrottleDecision.Refused(state.NextAttemptAllowedAt.Value - now));
-
-        var doubledInterval = state.Interval.Value + state.Interval.Value;
-        ApplyInterval(state, now, doubledInterval < MaximumSlowedLogonInterval ? doubledInterval : MaximumSlowedLogonInterval);
-        return AttemptStoreUpdate<ThrottleDecision>.Stored(ThrottleDecision.Reserved(now), SlowedEntryRetention, MaximumFailedLogons, atLimit: true);
-    }
-
-    private static void ApplyInterval(UserNameLogons state, DateTimeOffset now, TimeSpan interval)
-    {
-        state.LastSlowdownChange = new SlowdownChange(now, state.Interval, state.NextAttemptAllowedAt, state.LastSlowedAttemptAt);
-        state.Interval = interval;
-        state.NextAttemptAllowedAt = now + interval;
-        state.LastSlowedAttemptAt = now;
-    }
-
-    private static TimeSpan SlowedEntryRetention => FailedLogonWindow + RepeatedSlowdownMemory;
-
-    private static void EndSlowdownWhenWindowHasPassed(UserNameLogons state, DateTimeOffset now)
-    {
-        if (state.LastSlowedAttemptAt is not { } lastSlowedAttemptAt || lastSlowedAttemptAt + FailedLogonWindow > now)
-            return;
-
-        state.RememberedInterval = state.Interval;
-        state.RememberedUntil = lastSlowedAttemptAt + FailedLogonWindow + RepeatedSlowdownMemory;
-        state.Interval = null;
-        state.NextAttemptAllowedAt = null;
-        state.LastSlowedAttemptAt = null;
-        state.LastSlowdownChange = null;
-        state.SlowdownReported = false;
+        return userNameLogons.TryReserve(Normalize(userName), now);
     }
 
     private ThrottleDecision TryReserveClientAddressLogon(string userName, IPAddress clientAddress, DateTimeOffset now)
@@ -291,17 +318,9 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     private void ReportSlowdownStart(string userName)
     {
         var normalizedUserName = Normalize(userName);
-        var now = timeProvider.GetUtcNow();
-        var slowdownStarted = userNameLogons.Update(normalizedUserName, () => new UserNameLogons(), state =>
-        {
-            var mustReport = state.Interval.HasValue && !state.SlowdownReported;
-            state.SlowdownReported |= mustReport;
-            return AttemptStoreUpdate<bool>.Kept(mustReport);
-        });
-
-        if (slowdownStarted)
+        if (userNameLogons.TryMarkSlowdownStartReported(normalizedUserName))
             logger.LogWarning("Logons are slowed down after {FailedLogons} failures within {WindowMinutes} minutes, starting at one attempt every {IntervalSeconds} seconds. User name fingerprint: {UserNameFingerprint}.",
-                MaximumFailedLogons, FailedLogonWindow.TotalMinutes, FirstSlowedLogonInterval.TotalSeconds, TokenFingerprint.Of(normalizedUserName));
+                MaximumFailedLogons, FailedLogonWindow.TotalMinutes, FailureSlowdown.FirstInterval.TotalSeconds, TokenFingerprint.Of(normalizedUserName));
     }
 
     private void ReportClientAddressLockStart(string userName, IPAddress clientAddress)
@@ -385,6 +404,8 @@ public sealed class AuthenticationRequestThrottle : IDisposable
 
     private static string LogonKeyOf(string userName, IPAddress clientAddress) => $"{FormatAddress(clientAddress)}:{Normalize(userName)}";
 
+    private static string CurrentPasswordCheckKeyOf(Guid userId) => userId.ToString("N");
+
     private static string Normalize(string value)
     {
         var trimmed = (value ?? string.Empty).Trim();
@@ -445,24 +466,6 @@ public sealed class AuthenticationRequestThrottle : IDisposable
         public SlidingWindowLog Requests { get; } = new(window);
         public bool LimitReported { get; set; }
     }
-
-    private sealed class UserNameLogons
-    {
-        public SlidingWindowLog Failures { get; } = new(FailedLogonWindow);
-        public TimeSpan? Interval { get; set; }
-        public DateTimeOffset? NextAttemptAllowedAt { get; set; }
-        public DateTimeOffset? LastSlowedAttemptAt { get; set; }
-        public SlowdownChange? LastSlowdownChange { get; set; }
-        public bool SlowdownReported { get; set; }
-        public TimeSpan? RememberedInterval { get; set; }
-        public DateTimeOffset? RememberedUntil { get; set; }
-    }
-
-    private readonly record struct SlowdownChange(
-        DateTimeOffset ReservedAt,
-        TimeSpan? PreviousInterval,
-        DateTimeOffset? PreviousNextAttemptAllowedAt,
-        DateTimeOffset? PreviousLastSlowedAttemptAt);
 
     private sealed class LogonAttempts
     {

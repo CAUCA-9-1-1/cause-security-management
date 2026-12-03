@@ -95,13 +95,20 @@ The replacement controllers are only as protected as the host makes them: gate `
 Other changes:
 - `DeleteUser` now requires your subclass to implement `CanDeactivateUser(Guid userId)`, see the example above.
 - `POST password` always changes the password of the user identified by the caller's token. The `id` sent in the body is ignored.
-- The current password is now validated by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A host that does not want this validation calls `DisableCurrentPasswordValidationOnPasswordChange()` in the `InjectSecurityServices` options callback: `services.InjectSecurityServices<User>(options => options.DisableCurrentPasswordValidationOnPasswordChange());`. Setting the static property before `InjectSecurityServices` has no effect, because the options constructor resets it to `true`.
-- `IUserManagementService<TUser>` has a new `ChangePasswordFromRecovery(Guid userId, string newPassword)` member, implemented by `UserManagementService<TUser>`. `ChangePassword` returns `false` rather than throwing when the validation is on and `currentPassword` is empty.
+- The current password is now required by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A `currentPassword` that is sent is always compared with the stored one, in constant time, whatever the options below; a wrong value answers 404 and counts toward the limit on wrong current passwords (see [request limits](#breaking-changes-request-limits-and-validation-codes)).
+- A host whose clients do not send the current password yet can accept a missing value in the `InjectSecurityServices` options callback:
+  - `options.AllowMissingCurrentPasswordOnPasswordChangeUntil(new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero))` accepts it until that time, then answers 400. The time is read from `TimeProvider.System` (the server's UTC clock), not from a `TimeProvider` registered in the container. Use it for a transition while clients are updated.
+  - `options.DisableCurrentPasswordValidationOnPasswordChange()` accepts it with no end date. Since 11.1.1 it no longer skips the check of a current password that is sent.
+  - `options.UseCurrentPasswordValidationOnPasswordChange()` restores the default and cancels both.
+
+  `ValidateCurrentPasswordOnPasswordChange` and `MissingCurrentPasswordAcceptedUntil` of `SecurityManagementOptions` reflect these choices. Setting them before `InjectSecurityServices` has no effect, because the options constructor resets them to `true` and `null`.
+- `IUserManagementService<TUser>` has a new `ChangePasswordFromRecovery(Guid userId, string newPassword)` member, implemented by `UserManagementService<TUser>`. `ChangePassword` returns `false` rather than throwing when `currentPassword` is wrong, or empty and not accepted.
 
 Migration notes:
+- In 10.x, a subclass of `BaseUserManagementController` published every public action it inherited as an endpoint, even when the subclass did not declare it. Before upgrading, list the routes your subclass exposed in 10.x (for example from its Swagger document), check which ones your clients call, and move those clients to the replacements in the table above.
 - If your controller subclass declares one of the removed actions, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action. A host that still needs a create endpoint declares its own `[HttpPost]` action, with its own authorization check.
 - An override of `DeleteUser` that does not call `base` skips `CanDeactivateUser`. Move your existing scope check into `CanDeactivateUser` and remove the override, or call `base`. Never implement the hook as an unconditional `true` just to compile.
-- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`. Consider rate limiting `POST password` at the host, since it checks the current password.
+- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`, and should register their own `AuthenticationRequestThrottle` there, otherwise the tests share the process-wide instance and its counters.
 - `UserManagementService<TUser>.GetActiveUsers()` (through `UserRepository<TUser>.GetActiveUsers()`) no longer loads `Groups` and `Permissions`. The repository method is not virtual and the service's repository is a primary-constructor parameter a subclass cannot reach, so to get the navigations back, override `GetActiveUsers()` in your service and query through your own context:
   ```cs
   public class MyUserManagementService(/* base dependencies, */ MyDbContext context)
@@ -142,7 +149,7 @@ Access tokens, refresh tokens and validation codes are no longer written to logs
 - Refreshing the token of an external system that no longer exists or is inactive answers 401 with the `Token-Invalid` header instead of a server error. `RefreshAccessTokenAsync` throws `InvalidTokenUserException` for it.
 
 #### Breaking changes: password change
-- `POST api/Authentication/PasswordSetup` (MVC and Wolverine) now accepts only the `UserPasswordSetup` and `UserRecovery` roles: a forced change after login and account recovery. A caller holding the `RegularUser` role gets 403. A logged-in user changes the password with `POST password` of `BaseUserManagementController` (`api/users/password` by default), which requires the current password unless the host disabled that validation.
+- `POST api/Authentication/PasswordSetup` (MVC and Wolverine) now accepts only the `UserPasswordSetup` and `UserRecovery` roles: a forced change after login and account recovery. A caller holding the `RegularUser` role gets 403. A logged-in user changes the password with `POST password` of `BaseUserManagementController` (`api/users/password` by default), which requires the current password unless the host accepts a missing one.
 - Temporary tokens are single-use and consumed atomically. `PasswordSetup`, and the `UserRecovery` path of `POST password`, delete the `UserTokens` row of the caller (user id, `AccessToken` equal to the presented `Authorization: Bearer` token, role `UserPasswordSetup` or `UserRecovery`) with a single `DELETE`, and answer 401 unless exactly one row was deleted. Two concurrent calls with the same token therefore cannot both succeed, and a replay fails. The token is consumed before the password change runs: if the change then fails (for example the user is inactive), the caller must obtain a new token. The check is done by `IPasswordSetupTokenValidator`, registered by `InjectSecurityServices<TUser>`.
 - A controller or endpoint that finds no `IPasswordSetupTokenValidator` in the container skips the check and logs one warning per process (no token or user data). A host whose `PasswordSetup` serves a non-`User` entity, for example a `BaseAuthenticationController` subclass with its own `BaseAuthenticator<MyEntity, MyEntityToken>`, must register its own `IPasswordSetupTokenValidator`; the library cannot check tokens it does not store.
 - A null, empty or whitespace new password is rejected with 400 on `PasswordSetup` and on `POST password`, before any service is called, and so is a missing body on `POST password`. `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and their async variants return `false` for a blank password, and `BaseAuthenticator.ChangePasswordAsync` returns `false`, without writing anything. `PasswordSetup` answers 401 instead of 500 when the user of the token is unknown or inactive.
@@ -176,6 +183,11 @@ public class MyEntityAuthenticator(/* base dependencies, */ IMyEntityTokenStore 
 
 Migration notes:
 - `UserAuthenticator<TUser>` implements both hooks (all tokens removed, then the email). It and `UserManagementService<TUser>` have new optional trailing constructor parameters: `IEmailForUserModificationSender emailSender = null` and `ILogger<...> logger = null` on the authenticator, `ILogger<UserManagementService<TUser>> logger = null` on the service. Dependency injection fills them. A subclass that does not forward them still compiles but sends no email and logs nothing: add them to your constructor and pass them to `base`. Token revocation does not depend on them.
+- In a subclass, take an `ILogger<MySubclass>` and pass it to `base`: `ILogger<T>` is covariant, so it is accepted where `ILogger<UserManagementService<MyUser>>` is expected, and the log category is your class. Taking an `ILogger<UserManagementService<MyUser>>` in your own constructor also compiles, but SonarQube reports it (S6672, the logger category does not match the class).
+  ```cs
+  public class MyUserManagementService(/* base dependencies, */ IEmailForUserModificationSender emailSender = null, ILogger<MyUserManagementService> logger = null)
+      : UserManagementService<MyUser>(/* base dependencies, */ emailSender, logger)
+  ```
 - An override of `UserAuthenticator<TUser>.OnPasswordChangingAsync` or `OnPasswordChangedAsync` that does not call `base` skips the revocation or the email.
 
 #### Breaking changes: request limits and validation codes
@@ -196,6 +208,7 @@ Request limits, answered with 429 and a `Retry-After` header (whole seconds unti
 | `POST api/Authentication/RecoverAccountValidation` | user name or email, folded (see below) | 10 requests per 10 minutes, on top of the per-code limits |
 | `POST api/Authentication/Logon` | user name, folded (see below) | after 5 failed logins within 15 minutes, the next attempt is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts are refused without checking the password; a success, or 15 minutes without a failure, ends the slowdown; a user name that fails again within one hour after a slowdown ended gets one attempt, then the slowdown resumes at the last interval reached |
 | `GET api/Authentication/validationCode` | user id of the token (no limit when the token carries no user id) | 2 requests per 10 minutes |
+| `POST api/users/password` (`BaseUserManagementController.ChangePassword`, MVC only), `RegularUser` path, when `currentPassword` is sent | user id of the token, in a counter separate from the logon one | the same slowdown as the logon: after 5 wrong current passwords within 15 minutes, the next attempt is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts are refused without checking the password; a successful change, or 15 minutes without a failure, ends the slowdown. A wrong current password still answers 404. A missing current password (400, or accepted by the options) and the `UserRecovery` path are not counted |
 
 - The limits are kept in memory, in each process, and are best-effort. With several replicas, a client can get up to the limit times the number of replicas; a per-IP limit at the reverse proxy helps only when the proxy sees the real client addresses; behind address translation it becomes one limit shared by every client. Each kind of limit has its own bounded store; when a store is full, new keys are not limited until entries expire, and one warning is logged per store. When a store reaches its capacity, keys with a single attempt are evicted before keys at their limit.
 - An anonymous caller who knows a user name or email can use up its recovery requests and validations, and so keep self-service account recovery from completing for that account while the windows last. Password login and a reset by an administrator still work.
@@ -205,10 +218,10 @@ Request limits, answered with 429 and a `Retry-After` header (whole seconds unti
 - With `UseLogonLockByClientAddress()`, the lock uses `HttpContext.Connection.RemoteIpAddress`. Behind a reverse proxy, the host must process forwarded headers with `app.UseForwardedHeaders(...)` (`ForwardedHeaders.XForwardedFor`), early in the middleware pipeline, with `KnownIPNetworks` (`KnownNetworks` before .NET 10) / `KnownProxies` limited to the network or addresses of its proxy and `ForwardLimit` set to 1. Never clear these lists to trust every sender. At an internet-facing entry point, do not trust an `X-Forwarded-For` header sent by clients; trust it only from a known load balancer. Otherwise clients can choose their own address and bypass the limits. Check the setup by sending a request with a forged `X-Forwarded-For` header and verifying the address the application sees. When the lock is on and a logon comes from a loopback, private, shared or link-local address with an `X-Forwarded-For` header, an error is logged once per process (never the header value).
 - A logon whose authentication throws (for example when the code sender or the database fails) is not counted as a failure.
 - A blank user name or email answers 204 on `RecoverAccount` and 400 on `RecoverAccountValidation`, without looking up any account; `BaseAuthenticator.RecoverAccountAsync` and `ValidateAccountRecoveryAsync` ignore a blank value instead of throwing.
-- Clients must handle 429 and show the delay from `Retry-After`.
-- A host that enforces its own limits can turn the request limits off in the options callback: `services.InjectSecurityServices<User>(options => options.DisableAuthenticationThrottling());`, logon included. `DisableLogonThrottling()` turns off only the logon slowdown and the lock by client address, and keeps the other request limits. The per-code limits, the issuance cap and the monitoring logs stay on in both cases. `AuthenticationThrottlingIsEnabled`, `LogonThrottlingIsEnabled` and `LogonLockByClientAddressIsEnabled` of `SecurityManagementOptions` are read-only, and the options constructor resets them to `true`, `true` and `false`.
+- Clients must handle 429 and show the delay from `Retry-After`. A browser client on another origin can read `Retry-After` only if the host's CORS policy exposes it: `policy.WithExposedHeaders(HeaderNames.RetryAfter)` (`Microsoft.Net.Http.Headers`).
+- A host that enforces its own limits can turn the request limits off in the options callback: `services.InjectSecurityServices<User>(options => options.DisableAuthenticationThrottling());`, logon and `POST password` included. `DisableLogonThrottling()` turns off only the logon slowdown and the lock by client address, and keeps the other request limits. The per-code limits, the issuance cap and the monitoring logs stay on in both cases. `AuthenticationThrottlingIsEnabled`, `LogonThrottlingIsEnabled` and `LogonLockByClientAddressIsEnabled` of `SecurityManagementOptions` are read-only, and the options constructor resets them to `true`, `true` and `false`.
 - The request limits and the per-code counters are held by `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter`, two singletons registered by `InjectSecurityServices<TUser>`. They keep private bounded caches; the host's `IMemoryCache` is not used. They take an optional `TimeProvider` and logger. A host that does not register them still gets the limits through one process-wide instance.
-- Warnings are logged when the logon slowdown starts for a user name (fingerprint only), when a logon pair is locked by client address (user name fingerprint and client address), when a recovery key is throttled (key fingerprint, never the submitted value), when a code is invalidated, when a user reaches the hourly cap or the issuance cap (user id and code type), and when one user name goes over 10 failed logons in an hour from any address on a process (fingerprint only). An error is logged when a process goes over 200 failed account recovery validations in an hour. Each of these two signals is logged once when the rate crosses its threshold and again only after the rate has dropped below it, so a sustained burst logs a single line. These monitoring signals refuse nothing.
+- Warnings are logged when the logon slowdown starts for a user name (fingerprint only), when the slowdown on wrong current passwords starts for a user (user id only, never the password), when a logon pair is locked by client address (user name fingerprint and client address), when a recovery key is throttled (key fingerprint, never the submitted value), when a code is invalidated, when a user reaches the hourly cap or the issuance cap (user id and code type), and when one user name goes over 10 failed logons in an hour from any address on a process (fingerprint only). An error is logged when a process goes over 200 failed account recovery validations in an hour. Each of these two signals is logged once when the rate crosses its threshold and again only after the rate has dropped below it, so a sustained burst logs a single line. These monitoring signals refuse nothing.
 
 Lookup and interface changes:
 - `GetEntityByUsername` of `UserRepository<TUser>` returns `null` when more than one active user matches the user name or email, for example a user name equal to another user's email. Recovery for such an input answers 204 and sends nothing; make user names and emails unique among active users.
@@ -216,6 +229,62 @@ Lookup and interface changes:
 - `AuthenticationMultiFactorHandler<TUser>` has two new optional trailing constructor parameters, `ValidationCodeAttemptLimiter attemptLimiter = null` and `ILogger<AuthenticationMultiFactorHandler<TUser>> logger = null`. Dependency injection fills them.
 - The Wolverine `LogonEndpoint`, `RecoverAccountEndpoint`, `ValidateRecoverAccountEndpoint` and `SendValidationCodeEndpoint` handlers take an extra `HttpContext` parameter.
 - The Wolverine sagas call the authenticator directly: they get the per-code limits and the issuance cap but not the request limits.
+
+#### Protecting your own flows
+A host can apply the library's limits to its own endpoints, for example a code sent by phone. Inject `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter`: they are the singletons registered by `InjectSecurityServices<TUser>` and used by the library endpoints, so a user's budget is shared between your flows and the library's. The limits are the constants described above and cannot be configured.
+
+- `AuthenticationRequestThrottle`: `TryStartAccountRecovery` and `TryValidateAccountRecovery` (key: user name or email, folded), `TryResendValidationCode` (key: user id), and `TryBeginCurrentPasswordCheck`, `RecordFailedCurrentPasswordCheck`, `RecordSuccessfulCurrentPasswordCheck`, `ReleaseCurrentPasswordCheck` for a flow that checks the current password (key: user id). Each returns a `ThrottleDecision`; when `IsAllowed` is `false`, answer 429 without doing the work. `RecordFailedAccountRecoveryValidation` feeds the process-wide monitoring error and refuses nothing.
+- These methods answer "allowed", or do nothing, after `DisableAuthenticationThrottling()`, like the library endpoints. `RecordFailedAccountRecoveryValidation` stays on, like the other monitoring signals.
+- `ValidationCodeAttemptLimiter`: `BeginAttempt(userId, type, codeCanBeDeleted)` before comparing a code, `RecordSuccess` when it is valid, `RecordNewCode` when you issue a new one. The counters are kept per user id and `ValidationCodeType`, so a flow that uses `MultiFactorLogin` or `AccountRecovery` shares the counters of the library's codes of that type. These limits stay on after `DisableAuthenticationThrottling()`.
+- `Response.SetRetryAfter(decision)` (or `httpContext.Response.SetRetryAfter(decision)` in a minimal API or Wolverine endpoint) writes `Retry-After` in whole seconds, rounded up, at least 1. Set the 429 status code yourself.
+
+```cs
+[Route("api/phone"), ApiController]
+public class PhoneVerificationController(
+    AuthenticationRequestThrottle throttle,
+    ValidationCodeAttemptLimiter attemptLimiter,
+    IPhoneCodeService phoneCodes,
+    ICurrentUserService currentUserService) : ControllerBase
+{
+    [HttpPost("code"), AllowAnonymous]
+    public async Task<ActionResult> SendCodeAsync([FromBody] PhoneCodeRequest request)
+    {
+        var decision = throttle.TryStartAccountRecovery(request.UserName);
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+
+        await phoneCodes.SendAsync(request.UserName);
+        return NoContent();
+    }
+
+    [HttpPost("verification")]
+    public async Task<ActionResult> VerifyAsync([FromBody] PhoneCodeVerification verification)
+    {
+        var userId = currentUserService.GetUserId();
+        var attempt = attemptLimiter.BeginAttempt(userId, ValidationCodeType.MultiFactorLogin, codeCanBeDeleted: true);
+        if (!attempt.IsAllowed)
+            return BadRequest();
+
+        if (!await phoneCodes.ConsumeAsync(userId, verification.Code))
+        {
+            if (attempt.ExhaustsCode)
+                await phoneCodes.DeleteAsync(userId);
+            return BadRequest();
+        }
+
+        attemptLimiter.RecordSuccess(userId, ValidationCodeType.MultiFactorLogin);
+        return NoContent();
+    }
+
+    private StatusCodeResult TooManyRequests(ThrottleDecision decision)
+    {
+        Response.SetRetryAfter(decision);
+        return StatusCode(StatusCodes.Status429TooManyRequests);
+    }
+}
+```
+
+The types are in `Cause.SecurityManagement.Core.Authentication.Throttling`. Host unit tests should create their own `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter` (both accept an optional `TimeProvider` and logger) rather than share the registered instances between tests.
 
 #### Breaking changes: bare `[Authorize]`
 `InjectSecurityServices` now registers a post-configuration that sets `AuthorizationOptions.DefaultPolicy` to the host's `FallbackPolicy` whenever one exists, whether it comes from an `AddAuthorizationFor*` variant or from your own `AddAuthorization` call. A bare `[Authorize]` (no `Roles`, no `Policy`) used to accept any authenticated token; it now enforces the `FallbackPolicy`. For example, with `AddAuthorizationForRegularUser`, a token that carries only a temporary role (`UserLoginWithMultiFactor`, `UserPasswordSetup`, `UserRecovery`, `UserCreation`) or the `ExternalSystem` role gets 403 on a bare `[Authorize]` endpoint. A host that sets no `FallbackPolicy` keeps ASP.NET's default. A `DefaultPolicy` the host sets explicitly is replaced: put its requirements on the `FallbackPolicy` or on a named policy. `[Authorize(AuthenticationSchemes = ...)]` without `Roles` or `Policy` also counts as bare: it takes the `FallbackPolicy` requirements and its schemes are added to the fallback's, so give such an endpoint an explicit role or policy. Endpoints that name a role or a policy, and `[AllowAnonymous]`, are not affected.

@@ -1,4 +1,5 @@
 using Cause.SecurityManagement.Core;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
@@ -44,14 +45,16 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [SwaggerResponse(StatusCodes.Status204NoContent, "Password changed successfully")]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "New password blank, password confirmation mismatch, or current password missing")]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized, or the UserRecovery token was already used or revoked")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller is authenticated but holds neither the RegularUser nor the UserRecovery role")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "User not found, or current password incorrect")]
+    [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many wrong current passwords for this user; retry after the number of seconds given by the Retry-After header")]
     [SwaggerOperation(
         Summary = "Changes the password of the calling user",
-        Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. The new password cannot be blank. On success the user's refresh tokens are revoked (a RegularUser keeps the session of the presented token) and the user is notified by email when an email sender is registered. A RegularUser must provide the current password unless the host disabled that validation; a UserRecovery caller does not, but its token is single-use.")]
+        Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. The new password cannot be blank. On success the user's refresh tokens are revoked (a RegularUser keeps the session of the presented token) and the user is notified by email when an email sender is registered. A RegularUser must provide the current password unless the host accepts a missing one; a current password that is sent is always checked. After 5 wrong current passwords within 15 minutes for a user, the next check is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts get 429 with a Retry-After header, without the password being checked. A successful change, or 15 minutes without a failure, ends the slowdown. A UserRecovery caller does not provide the current password, but its token is single-use.")]
     public virtual ActionResult ChangePassword([FromBody]UserPassword userPassword)
     {
         if (string.IsNullOrWhiteSpace(userPassword?.Password))
@@ -70,11 +73,52 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
             return PasswordChanged(UserService.ChangePasswordFromRecoveryAsync(userId, userPassword.Password, cancellationToken).GetAwaiter().GetResult());
         }
 
-        if (SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange
-            && string.IsNullOrEmpty(userPassword.CurrentPassword))
+        if (!string.IsNullOrEmpty(userPassword.CurrentPassword))
+            return ChangeOwnPasswordCheckingCurrentPassword(userId, userPassword, cancellationToken);
+
+        if (!SecurityManagementOptions.MissingCurrentPasswordIsAccepted(TimeProvider.System.GetUtcNow()))
             return BadRequest("Current password is required.");
 
-        return PasswordChanged(UserService.ChangeOwnPasswordAsync(userId, userPassword.Password, userPassword.CurrentPassword, HttpContext.ReadBearerToken(), cancellationToken).GetAwaiter().GetResult());
+        return PasswordChanged(ChangeOwnPassword(userId, userPassword, cancellationToken));
+    }
+
+    private ActionResult ChangeOwnPasswordCheckingCurrentPassword(Guid userId, UserPassword userPassword, CancellationToken cancellationToken)
+    {
+        var throttle = HttpContext.GetAuthenticationRequestThrottle();
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+        if (!decision.IsAllowed)
+            return TooManyRequests(decision);
+
+        bool changed;
+        try
+        {
+            changed = ChangeOwnPassword(userId, userPassword, cancellationToken);
+        }
+        catch
+        {
+            throttle.ReleaseCurrentPasswordCheck(userId, decision);
+            throw;
+        }
+
+        if (!changed)
+        {
+            throttle.RecordFailedCurrentPasswordCheck(userId);
+            return NotFound();
+        }
+
+        throttle.RecordSuccessfulCurrentPasswordCheck(userId);
+        return NoContent();
+    }
+
+    private bool ChangeOwnPassword(Guid userId, UserPassword userPassword, CancellationToken cancellationToken)
+    {
+        return UserService.ChangeOwnPasswordAsync(userId, userPassword.Password, userPassword.CurrentPassword, HttpContext.ReadBearerToken(), cancellationToken).GetAwaiter().GetResult();
+    }
+
+    private StatusCodeResult TooManyRequests(ThrottleDecision decision)
+    {
+        Response.SetRetryAfter(decision);
+        return StatusCode(StatusCodes.Status429TooManyRequests);
     }
 
     [HttpPost, Route("UserNameAlreadyExist")]

@@ -19,7 +19,20 @@ public class SecurityManagementOptions
     internal Type EmailForUserModificationSender { get; set; }
     internal Type DeviceManager { get; set; }
     internal static bool MultiFactorAuthenticationIsActivated { get; set; }
+    /// <summary>
+    /// Whether <c>POST api/users/password</c> refuses a missing current password from a RegularUser (400). A current
+    /// password that is sent is always compared, whatever this value. Reset to <c>true</c> by the options constructor;
+    /// set it through <see cref="UseCurrentPasswordValidationOnPasswordChange"/> or
+    /// <see cref="DisableCurrentPasswordValidationOnPasswordChange"/>.
+    /// </summary>
     public static bool ValidateCurrentPasswordOnPasswordChange { get; set; } = true;
+
+    /// <summary>
+    /// When set, a missing current password is accepted until this time, then refused. Reset to <c>null</c> by the
+    /// options constructor; set it through <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>.
+    /// </summary>
+    public static DateTimeOffset? MissingCurrentPasswordAcceptedUntil { get; private set; }
+
     public static bool AuthenticationThrottlingIsEnabled { get; private set; } = true;
     public static bool LogonThrottlingIsEnabled { get; private set; } = true;
     public static bool LogonLockByClientAddressIsEnabled { get; private set; }
@@ -29,6 +42,7 @@ public class SecurityManagementOptions
     {
         MultiFactorAuthenticationIsActivated = false;
         ValidateCurrentPasswordOnPasswordChange = true;
+        MissingCurrentPasswordAcceptedUntil = null;
         AuthenticationThrottlingIsEnabled = true;
         LogonThrottlingIsEnabled = true;
         LogonLockByClientAddressIsEnabled = false;
@@ -90,14 +104,40 @@ public class SecurityManagementOptions
         MultiFactorAuthenticationIsActivated = true;
     }
 
+    /// <summary>
+    /// Restores the default: a RegularUser must send the current password to change its password, and a missing
+    /// value is refused. Cancels <see cref="DisableCurrentPasswordValidationOnPasswordChange"/> and
+    /// <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>.
+    /// </summary>
     public void UseCurrentPasswordValidationOnPasswordChange()
     {
         ValidateCurrentPasswordOnPasswordChange = true;
+        MissingCurrentPasswordAcceptedUntil = null;
     }
 
+    /// <summary>
+    /// Accepts a missing current password on a password change, with no end date. A current password that is sent
+    /// is still compared, and a wrong one is refused.
+    /// </summary>
     public void DisableCurrentPasswordValidationOnPasswordChange()
     {
         ValidateCurrentPasswordOnPasswordChange = false;
+    }
+
+    /// <summary>
+    /// Accepts a missing current password on a password change until <paramref name="until"/>, then refuses it,
+    /// for a transition while clients are updated. A current password that is sent is still compared. The time is
+    /// read from <see cref="TimeProvider.System"/>.
+    /// </summary>
+    /// <param name="until">The first time at which a missing current password is refused.</param>
+    public void AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset until)
+    {
+        MissingCurrentPasswordAcceptedUntil = until;
+    }
+
+    internal static bool MissingCurrentPasswordIsAccepted(DateTimeOffset now)
+    {
+        return !ValidateCurrentPasswordOnPasswordChange || now < MissingCurrentPasswordAcceptedUntil;
     }
 
     public void DisableAuthenticationThrottling()

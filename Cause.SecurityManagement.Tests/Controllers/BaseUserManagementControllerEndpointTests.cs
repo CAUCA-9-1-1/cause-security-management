@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Core;
+using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Models;
@@ -38,6 +39,7 @@ public class BaseUserManagementControllerEndpointTests
     private IUserManagementService<User> userService;
     private TestDeactivationPolicy deactivationPolicy;
     private IPasswordSetupTokenValidator tokenValidator;
+    private AuthenticationRequestThrottle throttle;
     private IHost host;
     private bool validateCurrentPasswordBeforeTest;
 
@@ -50,6 +52,7 @@ public class BaseUserManagementControllerEndpointTests
         deactivationPolicy = new TestDeactivationPolicy();
         tokenValidator = Substitute.For<IPasswordSetupTokenValidator>();
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<Microsoft.AspNetCore.Http.HttpContext>(), Arg.Any<CancellationToken>()).Returns(true);
+        throttle = new AuthenticationRequestThrottle();
         host = await CreateHostAsync();
     }
 
@@ -59,6 +62,7 @@ public class BaseUserManagementControllerEndpointTests
         SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = validateCurrentPasswordBeforeTest;
         await host.StopAsync();
         host.Dispose();
+        throttle.Dispose();
     }
 
     [Test]
@@ -233,6 +237,23 @@ public class BaseUserManagementControllerEndpointTests
             CreatePasswordBody(Guid.Empty, "wrongPassword"), SecurityRoles.User, tokenUserId);
 
         response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    public async Task ChangePassword_WhenFiveWrongCurrentPasswordsWereSent_ShouldReturnTooManyRequestsWithRetryAfter()
+    {
+        var tokenUserId = Guid.NewGuid();
+        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "wrongPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+        for (var attempt = 0; attempt < 5; attempt++)
+            await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.Empty, "wrongPassword"), SecurityRoles.User, tokenUserId);
+
+        var response = await SendAsync(HttpMethod.Post, "api/users/password",
+            CreatePasswordBody(Guid.Empty, "wrongPassword"), SecurityRoles.User, tokenUserId);
+
+        response.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter.Should().NotBeNull();
+        response.Headers.RetryAfter.Delta.Should().BeGreaterThan(TimeSpan.Zero);
+        await userService.Received(5).ChangeOwnPasswordAsync(tokenUserId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -420,6 +441,7 @@ public class BaseUserManagementControllerEndpointTests
                 services.AddSingleton(userService);
                 services.AddSingleton(deactivationPolicy);
                 services.AddSingleton(tokenValidator);
+                services.AddSingleton(throttle);
                 services.AddSingleton(Substitute.For<IUserPermissionRepository>());
                 services.AddHttpContextAccessor();
                 services.AddScoped<ICurrentUserService, CurrentUserService>();

@@ -73,6 +73,7 @@ namespace Cause.SecurityManagement.Tests.Services
         public void TearDown()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
+            _ = new SecurityManagementOptions();
         }
 
         [Test]
@@ -148,6 +149,73 @@ namespace Cause.SecurityManagement.Tests.Services
 
             result.Should().BeFalse();
             user.Password.Should().Be(encodedPassword);
+            userRepository.DidNotReceive().SaveChanges();
+        }
+
+        [Test]
+        public void WrongCurrentPassword_WhenMissingValuesAreAccepted_ShouldReturnFalseWithoutSaving()
+        {
+            new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
+            var encodedPassword = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName);
+            var user = new User { Password = encodedPassword };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "wrongPassword");
+
+            result.Should().BeFalse();
+            user.Password.Should().Be(encodedPassword);
+            userRepository.DidNotReceive().SaveChanges();
+        }
+
+        [Test]
+        public void RightCurrentPassword_WhenMissingValuesAreAccepted_ShouldSaveNewPassword()
+        {
+            new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
+            var user = new User { Password = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName) };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "currentPassword");
+
+            result.Should().BeTrue();
+            userRepository.Received(1).SaveChanges();
+        }
+
+        [Test]
+        public void CurrentPassword_WhenUserHasNoStoredPassword_ShouldReturnFalse()
+        {
+            var user = new User { Password = null };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "anyPassword");
+
+            result.Should().BeFalse();
+            userRepository.DidNotReceive().SaveChanges();
+        }
+
+        [Test]
+        public void MissingCurrentPassword_WhenBeforeTheAcceptanceDate_ShouldSaveNewPassword()
+        {
+            new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(1));
+            var user = new User { Password = "storedPassword" };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+
+            result.Should().BeTrue();
+            userRepository.Received(1).SaveChanges();
+        }
+
+        [Test]
+        public void MissingCurrentPassword_WhenTheAcceptanceDateHasPassed_ShouldReturnFalseWithoutSaving()
+        {
+            new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(-1));
+            var user = new User { Password = "storedPassword" };
+            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+
+            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+
+            result.Should().BeFalse();
+            user.Password.Should().Be("storedPassword");
             userRepository.DidNotReceive().SaveChanges();
         }
 

@@ -1,3 +1,4 @@
+using System;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using NUnit.Framework;
@@ -7,6 +8,8 @@ namespace Cause.SecurityManagement.Tests.Services;
 [TestFixture]
 public class SecurityManagementOptionsTests
 {
+    private static readonly DateTimeOffset SomeDate = new(2026, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
     [TearDown]
     public void TearDown()
     {
@@ -97,5 +100,60 @@ public class SecurityManagementOptionsTests
         options.UseCurrentPasswordValidationOnPasswordChange();
 
         SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange.Should().BeTrue();
+    }
+
+    [Test]
+    public void NewOptions_WhenCreated_ShouldClearTheMissingCurrentPasswordDate()
+    {
+        new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        _ = new SecurityManagementOptions();
+
+        SecurityManagementOptions.MissingCurrentPasswordAcceptedUntil.Should().BeNull();
+    }
+
+    [Test]
+    public void StrictMode_WhenCurrentPasswordIsMissing_ShouldNotBeAccepted()
+    {
+        _ = new SecurityManagementOptions();
+
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate).Should().BeFalse();
+    }
+
+    [Test]
+    public void DisabledValidation_WhenCurrentPasswordIsMissing_ShouldBeAccepted()
+    {
+        new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
+
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate).Should().BeTrue();
+    }
+
+    [Test]
+    public void AcceptanceDate_WhenBeforeIt_ShouldAcceptAMissingCurrentPassword()
+    {
+        new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddTicks(-1)).Should().BeTrue();
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    public void AcceptanceDate_WhenReachedOrPassed_ShouldRefuseAMissingCurrentPassword(int daysAfter)
+    {
+        new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddDays(daysAfter)).Should().BeFalse();
+    }
+
+    [Test]
+    public void Options_WhenUsingCurrentPasswordValidation_ShouldClearTheAcceptanceDate()
+    {
+        var options = new SecurityManagementOptions();
+        options.AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        options.UseCurrentPasswordValidationOnPasswordChange();
+
+        SecurityManagementOptions.MissingCurrentPasswordAcceptedUntil.Should().BeNull();
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddDays(-1)).Should().BeFalse();
     }
 }

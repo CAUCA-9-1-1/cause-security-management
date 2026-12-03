@@ -635,6 +635,134 @@ public class AuthenticationRequestThrottleTests
         decision.IsAllowed.Should().BeTrue();
     }
 
+    [Test]
+    public void FiveFailedCurrentPasswordChecks_WhenCheckingAgainWithinThirtySeconds_ShouldBeRefusedUntilTheSlotOpens()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 5);
+        timeProvider.Advance(TimeSpan.FromSeconds(12.5));
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeFalse();
+        decision.RetryAfter.Should().Be(TimeSpan.FromSeconds(17.5));
+    }
+
+    [Test]
+    public void FourFailedCurrentPasswordChecks_WhenCheckingAgainImmediately_ShouldReserveTheCheck()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 4);
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeTrue();
+        decision.ReservedAt.Should().Be(timeProvider.GetUtcNow());
+    }
+
+    [Test]
+    public void FiveFailedCurrentPasswordChecks_WhenAnotherUserIsChecked_ShouldBeAllowed()
+    {
+        FailCurrentPasswordChecks(Guid.NewGuid(), 5);
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(Guid.NewGuid());
+
+        decision.IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void FourFailedCurrentPasswordChecksThenSuccess_WhenFailingTwiceMore_ShouldBeAllowed()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 4);
+        throttle.TryBeginCurrentPasswordCheck(userId);
+        throttle.RecordSuccessfulCurrentPasswordCheck(userId);
+        FailCurrentPasswordChecks(userId, 2);
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void FiveReleasedCurrentPasswordChecks_WhenCheckingAgain_ShouldBeAllowed()
+    {
+        var userId = Guid.NewGuid();
+        for (var attempt = 0; attempt < 5; attempt++)
+            throttle.ReleaseCurrentPasswordCheck(userId, throttle.TryBeginCurrentPasswordCheck(userId));
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void FiveFailedLogons_WhenCheckingTheCurrentPasswordOfTheSameKey_ShouldBeAllowed()
+    {
+        var userId = Guid.NewGuid();
+        for (var failure = 0; failure < 5; failure++)
+        {
+            throttle.TryBeginLogon(userId.ToString("N"), SomeClientAddress);
+            throttle.RecordFailedLogon(userId.ToString("N"), SomeClientAddress);
+        }
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void FourFailedCurrentPasswordChecks_WhenFifteenMinutesPassBeforeFourMore_ShouldStillAllowTheNextCheck()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 4);
+        timeProvider.Advance(TimeSpan.FromMinutes(15));
+        FailCurrentPasswordChecks(userId, 4);
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void ThrottlingDisabled_WhenCheckingCurrentPasswordsManyTimes_ShouldAllowWithoutReservationOrWarning()
+    {
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 10);
+
+        var decision = throttle.TryBeginCurrentPasswordCheck(userId);
+
+        decision.Should().Be(ThrottleDecision.Allowed);
+        logger.Warnings.Should().BeEmpty();
+    }
+
+    [Test]
+    public void ThrottlingDisabled_WhenUsingThePublicRequestLimitsBeyondTheirMaximum_ShouldAllow()
+    {
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+        var userId = Guid.NewGuid();
+        for (var request = 0; request < 11; request++)
+        {
+            throttle.TryStartAccountRecovery(SomeUserName);
+            throttle.TryValidateAccountRecovery(SomeUserName);
+            throttle.TryResendValidationCode(userId);
+        }
+
+        throttle.TryStartAccountRecovery(SomeUserName).IsAllowed.Should().BeTrue();
+        throttle.TryValidateAccountRecovery(SomeUserName).IsAllowed.Should().BeTrue();
+        throttle.TryResendValidationCode(userId).IsAllowed.Should().BeTrue();
+    }
+
+    private void FailCurrentPasswordChecks(Guid userId, int count)
+    {
+        for (var failure = 0; failure < count; failure++)
+        {
+            throttle.TryBeginCurrentPasswordCheck(userId);
+            throttle.RecordFailedCurrentPasswordCheck(userId);
+        }
+    }
+
     private void FailLogons(IPAddress clientAddress, int count)
     {
         for (var failure = 0; failure < count; failure++)
