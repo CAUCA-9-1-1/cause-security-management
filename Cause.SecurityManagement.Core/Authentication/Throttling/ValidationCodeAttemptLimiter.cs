@@ -78,7 +78,10 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
         });
     }
 
-    /// <summary>Records that a code was valid, which clears the user's failures for that code type.</summary>
+    /// <summary>
+    /// Records that a code was valid, which clears the user's failures for that code type, the hourly cap included.
+    /// It acts on the same counters as the library's own code checks.
+    /// </summary>
     /// <param name="userId">The user who submitted the code.</param>
     /// <param name="type">The type of the code.</param>
     public void RecordSuccess(Guid userId, ValidationCodeType type)
@@ -86,7 +89,10 @@ public sealed class ValidationCodeAttemptLimiter : IDisposable
         attempts.Remove(KeyOf(userId, type));
     }
 
-    /// <summary>Records that a new code was issued, which restarts the 5 failures allowed per code; the hourly cap is kept.</summary>
+    /// <summary>
+    /// Records that a new code was issued, which restarts the 5 failures allowed per code; the hourly cap is kept.
+    /// It acts on the same counters as the library's own code checks.
+    /// </summary>
     /// <param name="userId">The user who received the code.</param>
     /// <param name="type">The type of the code.</param>
     public void RecordNewCode(Guid userId, ValidationCodeType type)

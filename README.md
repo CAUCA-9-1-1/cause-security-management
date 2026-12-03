@@ -95,7 +95,7 @@ The replacement controllers are only as protected as the host makes them: gate `
 Other changes:
 - `DeleteUser` now requires your subclass to implement `CanDeactivateUser(Guid userId)`, see the example above.
 - `POST password` always changes the password of the user identified by the caller's token. The `id` sent in the body is ignored.
-- The current password is now required by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A `currentPassword` that is sent is always compared with the stored one, in constant time, whatever the options below; a wrong value answers 404 and counts toward the limit on wrong current passwords (see [request limits](#breaking-changes-request-limits-and-validation-codes)). A host with its own `IUserManagementService<TUser>` implementation must also compare a `currentPassword` that is sent, whatever `ValidateCurrentPasswordOnPasswordChange` says: that flag only decides whether a missing value is accepted.
+- The current password is now required by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A `currentPassword` that is sent is always compared with the stored one, in constant time, whatever the options below; a wrong value answers 404 and counts toward the limit on wrong current passwords (see [request limits](#breaking-changes-request-limits-and-validation-codes)). A host with its own `IUserManagementService<TUser>` implementation must also compare a `currentPassword` that is sent, whatever `ValidateCurrentPasswordOnPasswordChange` says: that flag only decides whether a missing value is accepted. For a wrong current password, return `false` and never throw: an exception gives back the reserved attempt, so the failure is not counted toward the limit.
 - A host whose clients do not send the current password yet can accept a missing value in the `InjectSecurityServices` options callback:
   - `options.AllowMissingCurrentPasswordOnPasswordChangeUntil(new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero))` accepts it until that time, then answers 400. The time is read from `TimeProvider.System` (the server's UTC clock), not from a `TimeProvider` registered in the container. Use it for a transition while clients are updated.
   - `options.DisableCurrentPasswordValidationOnPasswordChange()` accepts it with no end date. Since 11.1.1 it no longer skips the check of a current password that is sent.
@@ -110,7 +110,7 @@ Migration notes:
 - In 10.x, a subclass of `BaseUserManagementController` published every public action it inherited as an endpoint, even when the subclass did not declare it. Before upgrading, list the routes your subclass exposed in 10.x (for example from its Swagger document), check which ones your clients call, and move those clients to the replacements in the table above.
 - If your controller subclass declares one of the removed actions, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action. A host that still needs a create endpoint declares its own `[HttpPost]` action, with its own authorization check.
 - An override of `DeleteUser` that does not call `base` skips `CanDeactivateUser`. Move your existing scope check into `CanDeactivateUser` and remove the override, or call `base`. Never implement the hook as an unconditional `true` just to compile.
-- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`, and should register their own `AuthenticationRequestThrottle` there, otherwise the tests share the process-wide instance and its counters.
+- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`, and should register their own `AuthenticationRequestThrottle` there, otherwise the tests share the process-wide instance and its counters. Outside tests, never register `AuthenticationRequestThrottle` or `ValidationCodeAttemptLimiter` yourself: `InjectSecurityServices<TUser>` registers them as singletons only when they are not registered yet, so a scoped or transient registration made first would give each request new, empty counters and remove every limit.
 - `UserManagementService<TUser>.GetActiveUsers()` (through `UserRepository<TUser>.GetActiveUsers()`) no longer loads `Groups` and `Permissions`. The repository method is not virtual and the service's repository is a primary-constructor parameter a subclass cannot reach, so to get the navigations back, override `GetActiveUsers()` in your service and query through your own context:
   ```cs
   public class MyUserManagementService(/* base dependencies, */ MyDbContext context)
@@ -240,6 +240,12 @@ A host can apply the library's limits to its own endpoints, for example a code s
 - `ValidationCodeAttemptLimiter`: `BeginAttempt(userId, type, codeCanBeDeleted)` before comparing a code, `RecordSuccess` when it is valid, `RecordNewCode` when you issue a new one. The counters are kept per user id and `ValidationCodeType`, so a flow that uses `MultiFactorLogin` or `AccountRecovery` shares the counters of the library's codes of that type. These limits stay on after `DisableAuthenticationThrottling()`.
 - `Response.SetRetryAfter(decision)` (or `httpContext.Response.SetRetryAfter(decision)` in a minimal API or Wolverine endpoint) writes `Retry-After` in whole seconds, rounded up, at least 1. Set the 429 status code yourself.
 
+Rules for these calls, since they act on the same counters as the library endpoints:
+- Pass only the id of the user whose code or password was actually issued or checked: the user of the token, or the user your own lookup found. Never pass an id taken from the request body, the query or a header.
+- `RecordSuccess` clears every failure of that user and code type, the hourly cap included. Call it only after the code was verified.
+- Call `ReleaseCurrentPasswordCheck` only when the check did not run, for example because it threw. Never call it for a wrong password: record the failure with `RecordFailedCurrentPasswordCheck`.
+- For a code of your own, prefer a `ValidationCodeType` that the library does not issue in your host. The library issues `MultiFactorLogin` and `AccountRecovery` codes; `AccountCreation` and `PasswordReset` are not issued by it.
+
 ```cs
 [Route("api/phone"), ApiController]
 public class PhoneVerificationController(
@@ -257,7 +263,7 @@ public class PhoneVerificationController(
 
         var userId = await phoneCodes.SendAsync(request.UserName);
         if (userId is { } issuedFor)
-            attemptLimiter.RecordNewCode(issuedFor, ValidationCodeType.MultiFactorLogin);
+            attemptLimiter.RecordNewCode(issuedFor, ValidationCodeType.AccountCreation);
         return NoContent();
     }
 
@@ -265,7 +271,7 @@ public class PhoneVerificationController(
     public async Task<ActionResult> VerifyAsync([FromBody] PhoneCodeVerification verification)
     {
         var userId = currentUserService.GetUserId();
-        var attempt = attemptLimiter.BeginAttempt(userId, ValidationCodeType.MultiFactorLogin, codeCanBeDeleted: true);
+        var attempt = attemptLimiter.BeginAttempt(userId, ValidationCodeType.AccountCreation, codeCanBeDeleted: true);
         if (!attempt.IsAllowed)
             return BadRequest();
 
@@ -276,7 +282,7 @@ public class PhoneVerificationController(
             return BadRequest();
         }
 
-        attemptLimiter.RecordSuccess(userId, ValidationCodeType.MultiFactorLogin);
+        attemptLimiter.RecordSuccess(userId, ValidationCodeType.AccountCreation);
         return NoContent();
     }
 
@@ -288,7 +294,7 @@ public class PhoneVerificationController(
 }
 ```
 
-In this example `phoneCodes.SendAsync` returns the id of the user who received a code, or `null` for an unknown account. `TryStartAccountRecovery` shares its budget with the library's `RecoverAccount`: two phone-code requests for a user name also refuse `RecoverAccount` for that key for 10 minutes, and the reverse. This is intended: each account has one budget for the flows that send it a code, whichever endpoint starts them.
+In this example `phoneCodes.SendAsync` returns the id of the user who received a code, or `null` for an unknown account. The example uses `ValidationCodeType.AccountCreation`, which the library does not issue, so the phone codes have their own counters: an anonymous request cannot reset the counters of the library's multi-factor login codes for that user. `TryStartAccountRecovery` shares its budget with the library's `RecoverAccount`: two phone-code requests for a user name also refuse `RecoverAccount` for that key for 10 minutes, and the reverse. This is intended: each account has one budget for the flows that send it a code, whichever endpoint starts them.
 
 The types are in `Cause.SecurityManagement.Core.Authentication.Throttling`. Host unit tests should create their own `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter` (both accept an optional `TimeProvider` and logger) rather than share the registered instances between tests.
 

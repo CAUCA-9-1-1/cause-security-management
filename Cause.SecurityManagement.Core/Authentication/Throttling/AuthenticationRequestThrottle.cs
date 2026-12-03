@@ -212,8 +212,9 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     }
 
     /// <summary>
-    /// Gives back a check reserved by <see cref="TryBeginCurrentPasswordCheck"/> that could not be completed,
-    /// for example when the check threw, so that it does not count as a failure.
+    /// Gives back a check reserved by <see cref="TryBeginCurrentPasswordCheck"/> that did not run, for example
+    /// because the check threw, so that it does not count as a failure. Never call it for a wrong password. It acts
+    /// on the same counters as <c>POST api/users/password</c>.
     /// </summary>
     /// <param name="userId">The user of the reservation.</param>
     /// <param name="reservation">The decision returned by <see cref="TryBeginCurrentPasswordCheck"/>.</param>
@@ -240,7 +241,10 @@ public sealed class AuthenticationRequestThrottle : IDisposable
                 FailureSlowdown.MaximumFailures, FailureSlowdown.FailureWindow.TotalMinutes, FailureSlowdown.FirstInterval.TotalSeconds, userId);
     }
 
-    /// <summary>Records that a current-password check succeeded, which clears the user's counter and slowdown.</summary>
+    /// <summary>
+    /// Records that a current-password check succeeded, which clears the user's counter and slowdown. It acts on the
+    /// same counters as <c>POST api/users/password</c>.
+    /// </summary>
     /// <param name="userId">The user whose current password was right.</param>
     public void RecordSuccessfulCurrentPasswordCheck(Guid userId)
     {
