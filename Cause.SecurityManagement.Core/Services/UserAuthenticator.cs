@@ -45,9 +45,8 @@ public class UserAuthenticator<TUser>(
         return Task.CompletedTask;
     }
 
-    protected override async Task<bool> HasRequiredPermissionToLogInAsync(TUser entity, CancellationToken cancellationToken)
+    protected override Task<bool> HasRequiredPermissionToLogInAsync(TUser entity, CancellationToken cancellationToken)
     {
-        return string.IsNullOrWhiteSpace(configuration.RequiredPermissionForLogin)
-               || await userPermissions.HasPermissionAsync(entity.Id, configuration.RequiredPermissionForLogin, cancellationToken);
+        return userPermissions.IsHeldByAsync(entity.Id, configuration, cancellationToken);
     }
 }

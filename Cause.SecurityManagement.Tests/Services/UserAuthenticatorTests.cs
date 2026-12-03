@@ -348,4 +348,20 @@ public class UserAuthenticatorTests
         result.Should().Be(isLoggedIn);
         await repository.Received(1).HasTokenAsync(Arg.Is(someUserId), Arg.Is(someToken), Arg.Any<CancellationToken>());
     }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase("sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+    [TestCase("SHA256:anything")]
+    public async Task UnacceptableRefreshToken_WhenVerifyingAuthenticationState_ShouldBeFalseWithoutQuerying(string refreshToken)
+    {
+        currentUserService.GetUserId().Returns(someUserId);
+        repository.HasTokenAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        var result = await service.IsLoggedInAsync(refreshToken);
+
+        result.Should().BeFalse();
+        await repository.DidNotReceive().HasTokenAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
 }

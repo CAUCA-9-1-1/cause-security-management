@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.Extensions.Options;
 
 namespace Cause.SecurityManagement.Core.Services;
@@ -12,7 +13,8 @@ public class UserTokenGenerator<TUser>(
     IOptions<SecurityConfiguration> configuration,
     ITokenGenerator generator,
     IUserRepository<TUser> repository,
-    IDeviceManager deviceManager = null) : AuthenticableEntityTokenGenerator<UserToken> (configuration, generator, repository, deviceManager), IUserTokenGenerator
+    IStoredSecretFormatPolicy storedSecretFormatPolicy,
+    IDeviceManager deviceManager = null) : AuthenticableEntityTokenGenerator<UserToken> (configuration, generator, repository, storedSecretFormatPolicy, deviceManager), IUserTokenGenerator
     where TUser : User, new()
 {
     protected override UserToken GenerateNewEntityToken(Guid entityId)

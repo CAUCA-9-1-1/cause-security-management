@@ -2,6 +2,8 @@ using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Core.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using System.IdentityModel.Tokens.Jwt;
 using System.Text.Json;
 using System.Text;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
@@ -247,5 +249,27 @@ public abstract class BaseAuthenticationController(
             return Unauthorized();
 
         return await authenticator.ChangePasswordAsync(request.NewPassword, cancellationToken).ConfigureAwait(false) ? NoContent() : Unauthorized();
+    }
+
+    [HttpPost, Route("Logout"), AuthorizeByRoles(SecurityRoles.User, SecurityRoles.UserLoginWithMultiFactor, SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [SwaggerOperation(
+        Summary = "Ends the caller's current session",
+        Description = "Requires one of the following roles: RegularUser, UserLoginWithMultiFactor, UserPasswordSetup, UserRecovery. Deletes the caller's session whose access token is the bearer token of the request; the optional body refreshToken also ends the session it belongs to, for example when another tab refreshed the access token. The refresh token of the ended session can no longer be used. The access token stays valid until it expires (15 minutes by default). Answers 204 also when no session matched, for example when the session had already ended.")]
+    [SwaggerResponse(StatusCodes.Status204NoContent, "The session has ended, or no session matched")]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller does not hold the RegularUser, UserLoginWithMultiFactor, UserPasswordSetup or UserRecovery role")]
+    public async Task<ActionResult> Logout([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LogoutRequest? request, CancellationToken cancellationToken = default)
+    {
+        await tokenRefresher.EndSessionAsync(GetCallerId(), HttpContext.ReadBearerToken(), request?.RefreshToken, cancellationToken).ConfigureAwait(false);
+        return NoContent();
+    }
+
+    private Guid GetCallerId()
+    {
+        var sid = User.Claims.FirstOrDefault(claim => claim.Type == JwtRegisteredClaimNames.Sid)?.Value;
+        return Guid.TryParse(sid, out var callerId) ? callerId : Guid.Empty;
     }
 }

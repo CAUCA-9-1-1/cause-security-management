@@ -7,6 +7,7 @@ using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services.Passwords;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Logging;
 
@@ -155,9 +156,18 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
         return SecurityManagementOptions.MultiFactorAuthenticationIsActivated && entity.TwoFactorAuthenticatorEnabled;
     }
 
-    public Task<bool> IsLoggedInAsync(string refreshToken, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Whether the current entity has a session for <paramref name="refreshToken"/>.
+    /// </summary>
+    /// <param name="refreshToken">The refresh token received from the client.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns><c>false</c> for a blank value or a value that looks like a stored hash.</returns>
+    public async Task<bool> IsLoggedInAsync(string refreshToken, CancellationToken cancellationToken = default)
     {
-        return repository.HasTokenAsync(currentUserService.GetUserId(), refreshToken, cancellationToken);
+        if (!StoredSecret.IsAcceptablePresentedValue(refreshToken))
+            return false;
+
+        return await repository.HasTokenAsync(currentUserService.GetUserId(), refreshToken, cancellationToken);
     }
 
     public virtual async Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)

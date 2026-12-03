@@ -6,6 +6,7 @@ using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using System;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using TokenReader = Cause.SecurityManagement.Core.Services.TokenReader;
 
 namespace Cause.SecurityManagement.Tests.Services
@@ -104,6 +105,67 @@ namespace Cause.SecurityManagement.Tests.Services
             Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("aRefreshToken", token);
 
             result.Should().Throw<SecurityTokenException>();
+        }
+
+        [Test]
+        public void HashedRow_WhenCheckingTheMatchingRefreshToken_DoesNotThrow()
+        {
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = StoredSecret.Hash("aRefreshToken") };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("aRefreshToken", token);
+
+            result.Should().NotThrow();
+        }
+
+        [Test]
+        public void HashedRow_WhenCheckingAnotherRefreshToken_Throws()
+        {
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = StoredSecret.Hash("aRefreshToken") };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("anotherRefreshToken", token);
+
+            result.Should().Throw<SecurityTokenValidationException>();
+        }
+
+        [Test]
+        public void HashedRow_WhenPresentedWithTheStoredHash_Throws()
+        {
+            var storedHash = StoredSecret.Hash("aRefreshToken");
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = storedHash };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid(storedHash, token);
+
+            result.Should().Throw<SecurityTokenValidationException>();
+        }
+
+        [Test]
+        public void RowStoredAsIs_WhenCheckingTheMatchingRefreshToken_DoesNotThrow()
+        {
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = "aRefreshToken" };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("aRefreshToken", token);
+
+            result.Should().NotThrow();
+        }
+
+        [Test]
+        public void RowStoredAsIs_WhenCheckingAnotherRefreshToken_Throws()
+        {
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = "aRefreshToken" };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("aRefreshTokeN", token);
+
+            result.Should().Throw<SecurityTokenValidationException>();
+        }
+
+        [Test]
+        public void RowWithAnEmptyRefreshToken_WhenCheckingAnEmptyRefreshToken_Throws()
+        {
+            var token = new UserToken { ExpiresOn = DateTime.Now.AddHours(1), RefreshToken = "" };
+
+            Action result = () => reader.ThrowExceptionWhenTokenIsNotValid("", token);
+
+            result.Should().Throw<SecurityTokenValidationException>();
         }
     }
 }

@@ -11,6 +11,7 @@ using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
 
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 
 using AwesomeAssertions;
 
@@ -40,7 +41,7 @@ public class UserTokenRefresherWithoutDeviceManagerTests
         repository = Substitute.For<IUserRepository<User>>();
         tokenGenerator = Substitute.For<ITokenGenerator>();
         tokenReader = Substitute.For<ITokenReader>();
-        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration));
+        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), Substitute.For<IUserPermissionService>(), Substitute.For<IStoredSecretFormatPolicy>());
     }
 
     [Test]
@@ -86,7 +87,7 @@ public class UserTokenRefresherWithDeviceManagerTests
         tokenReader = Substitute.For<ITokenReader>();
         deviceManager = Substitute.For<IDeviceManager>();
 
-        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), deviceManager);
+        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), Substitute.For<IUserPermissionService>(), Substitute.For<IStoredSecretFormatPolicy>(), deviceManager);
     }
 
     [Test]

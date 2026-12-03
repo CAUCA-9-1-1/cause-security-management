@@ -200,6 +200,58 @@ public class PermissionGateEndToEndTests
     }
 
     [Test]
+    public async Task InactiveUserWithDirectPermission_WhenCallingGrantedEndpoint_ShouldReturnForbidden()
+    {
+        var user = SeedUser();
+        var permission = SeedModulePermission(GrantedTag);
+        SeedUserPermission(user, permission, isAllowed: true);
+        DeactivateUser(user);
+
+        var status = await GetGrantedAsync(user.Id);
+
+        status.Should().Be(HttpStatusCode.Forbidden, "an inactive user holds no permission, even with a valid access token");
+    }
+
+    [Test]
+    public async Task InactiveUserWithGroupPermission_WhenCallingGrantedEndpoint_ShouldReturnForbidden()
+    {
+        var user = SeedUser();
+        var permission = SeedModulePermission(GrantedTag);
+        var group = SeedGroup();
+        SeedGroupPermission(group, permission, isAllowed: true);
+        SeedUserGroup(user, group);
+        DeactivateUser(user);
+
+        var status = await GetGrantedAsync(user.Id);
+
+        status.Should().Be(HttpStatusCode.Forbidden, "the group path must also ignore an inactive user");
+    }
+
+    [Test]
+    public async Task InactiveUser_WhenReadingPermissionsAsynchronously_ShouldHaveNone()
+    {
+        var user = SeedUser();
+        var permission = SeedModulePermission(GrantedTag);
+        SeedUserPermission(user, permission, isAllowed: true);
+        var group = SeedGroup();
+        SeedGroupPermission(group, permission, isAllowed: true);
+        SeedUserGroup(user, group);
+        DeactivateUser(user);
+        using var scope = host.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<IUserPermissionService>();
+
+        var permissions = await service.GetPermissionsForUserAsync(user.Id, CancellationToken.None);
+
+        permissions.Should().BeEmpty();
+    }
+
+    private void DeactivateUser(TestUser user)
+    {
+        user.IsActive = false;
+        context.SaveChanges();
+    }
+
+    [Test]
     public async Task SameUser_WhenCallingGrantedEndpointTwice_ShouldReturnOkBothTimes()
     {
         var user = SeedUser();

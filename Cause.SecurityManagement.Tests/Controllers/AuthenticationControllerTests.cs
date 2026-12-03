@@ -1,6 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IdentityModel.Tokens.Jwt;
+using System.Linq;
+using System.Security.Claims;
 using System.Text;
+using Cause.SecurityManagement.Core;
 using System.Text.Json;
 using System.Threading;
 using Cause.SecurityManagement.Controllers;
@@ -321,6 +325,61 @@ public class AuthenticationControllerTests
         result.Should().BeOfType<UnauthorizedResult>();
         controller.Response.Headers.TryGetValue(expectedHeader, out var resultHeaderValue);
         resultHeaderValue.Should().BeEquivalentTo(expectedHeaderValue);
+    }
+
+    [Test]
+    public async Task CallerWithBearerAndRefreshToken_WhenLoggingOut_EndsTheSessionAndAnswersNoContent()
+    {
+        var callerId = Guid.NewGuid();
+        SetCaller(callerId, "Bearer some-access-token");
+
+        var result = await controller.Logout(new LogoutRequest { RefreshToken = "some-refresh-token" });
+
+        result.Should().BeOfType<NoContentResult>();
+        await userTokenRefresher.Received(1).EndSessionAsync(callerId, "some-access-token", "some-refresh-token", Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task CallerWithoutBody_WhenLoggingOut_EndsTheSessionOfTheBearerToken()
+    {
+        var callerId = Guid.NewGuid();
+        SetCaller(callerId, "Bearer some-access-token");
+
+        var result = await controller.Logout(null);
+
+        result.Should().BeOfType<NoContentResult>();
+        await userTokenRefresher.Received(1).EndSessionAsync(callerId, "some-access-token", null, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task CallerWithoutSid_WhenLoggingOut_AnswersNoContentWithoutAnEntity()
+    {
+        SetCaller(null, "Bearer some-access-token");
+
+        var result = await controller.Logout(null);
+
+        result.Should().BeOfType<NoContentResult>();
+        await userTokenRefresher.Received(1).EndSessionAsync(Guid.Empty, "some-access-token", null, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public void LogoutAction_ShouldBeAPostAllowedToEverySessionRole()
+    {
+        var action = typeof(BaseAuthenticationController).GetMethod(nameof(BaseAuthenticationController.Logout));
+
+        var route = action!.GetCustomAttributes(typeof(RouteAttribute), true).Cast<RouteAttribute>().Single();
+        var roles = action.GetCustomAttributes(typeof(AuthorizeByRolesAttribute), true).Cast<AuthorizeByRolesAttribute>().Single();
+
+        route.Template.Should().Be("Logout");
+        action.GetCustomAttributes(typeof(HttpPostAttribute), true).Should().ContainSingle();
+        roles.Roles!.Split(',').Should().BeEquivalentTo(SecurityRoles.User, SecurityRoles.UserLoginWithMultiFactor, SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery);
+    }
+
+    private void SetCaller(Guid? callerId, string authorizationHeader)
+    {
+        var claims = callerId == null ? Array.Empty<Claim>() : [new Claim(JwtRegisteredClaimNames.Sid, callerId.ToString())];
+        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
+        controller.ControllerContext.HttpContext.Request.Headers.Authorization = authorizationHeader;
     }
 
     private void SetupValidUserLogin()

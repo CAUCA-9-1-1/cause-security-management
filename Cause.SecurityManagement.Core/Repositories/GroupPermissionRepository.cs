@@ -36,11 +36,17 @@ namespace Cause.SecurityManagement.Core.Repositories
                 select groupPermission;
         }
 
+        /// <summary>
+        /// The permissions the user receives through its groups; none when the user is inactive or unknown.
+        /// </summary>
+        /// <param name="userId">The user.</param>
+        /// <param name="cancellationToken">Cancels the query.</param>
         public Task<List<UserMergedPermission>> GetForUserAsync(Guid userId, CancellationToken cancellationToken)
         {
             return context.GroupPermissions.AsNoTracking()
                 .Where(groupPermission => context.UserGroups
-                    .Any(userGroup => userGroup.IdUser == userId && userGroup.IdGroup == groupPermission.IdGroup))
+                    .Any(userGroup => userGroup.IdUser == userId && userGroup.IdGroup == groupPermission.IdGroup)
+                    && context.Users.Any(user => user.Id == userId && user.IsActive))
                 .Select(groupPermission => new UserMergedPermission { Access = groupPermission.IsAllowed, FeatureName = groupPermission.Permission.Tag })
                 .ToListAsync(cancellationToken);
         }
