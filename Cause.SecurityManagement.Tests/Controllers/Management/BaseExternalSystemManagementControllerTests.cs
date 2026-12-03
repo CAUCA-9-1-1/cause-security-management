@@ -52,7 +52,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         public async Task ValidCreation_CreateExternalSystem_ShouldReturnCreatedWithTheKeyAndNoStore()
         {
             var key = new ExternalSystemKeyDto { Id = Guid.NewGuid(), Name = "Billing", ApiKey = "generated-key" };
-            service.CreateTokenSystemAsync("Billing", Arg.Any<CancellationToken>()).Returns(key);
+            service.CreateTokenSystemAsync("Billing", Arg.Any<CancellationToken>()).Returns(new ExternalSystemKeyResult(ExternalSystemKeyOutcome.Generated, key));
 
             var result = await controller.CreateExternalSystemAsync(new ExternalSystemCreationDto { Name = "Billing" }, CancellationToken.None);
 
@@ -60,6 +60,21 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             objectResult.StatusCode.Should().Be(StatusCodes.Status201Created);
             objectResult.Value.Should().BeSameAs(key);
             controller.Response.Headers.CacheControl.ToString().Should().Be("no-store");
+        }
+
+        [Test]
+        public async Task NameAlreadyUsed_CreateExternalSystem_ShouldReturnConflictWithATranslationKeyAndNoCaching()
+        {
+            service.CreateTokenSystemAsync("Billing", Arg.Any<CancellationToken>())
+                .Returns(new ExternalSystemKeyResult(ExternalSystemKeyOutcome.NameAlreadyUsed));
+
+            var result = await controller.CreateExternalSystemAsync(new ExternalSystemCreationDto { Name = "Billing" }, CancellationToken.None);
+
+            var conflict = result.Result.Should().BeOfType<ConflictObjectResult>().Subject;
+            var problem = conflict.Value.Should().BeOfType<ProblemDetails>().Subject;
+            problem.Status.Should().Be(StatusCodes.Status409Conflict);
+            problem.Detail.Should().Be(BaseExternalSystemManagementController.NameAlreadyUsedKey);
+            controller.Response.Headers.CacheControl.ToString().Should().BeEmpty();
         }
 
         [Test]
@@ -80,6 +95,8 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         [Test]
         public async Task MissingBody_CreateExternalSystem_ShouldValidateAnEmptyCreation()
         {
+            service.CreateTokenSystemAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new ExternalSystemKeyResult(ExternalSystemKeyOutcome.Generated, new ExternalSystemKeyDto()));
+
             await controller.CreateExternalSystemAsync(null, CancellationToken.None);
 
             await validator.Received(1).ValidateAsync(Arg.Is<ExternalSystemCreationDto>(creation => creation.Name == null), Arg.Any<CancellationToken>());

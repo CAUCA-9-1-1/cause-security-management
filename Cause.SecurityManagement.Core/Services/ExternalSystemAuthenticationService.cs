@@ -62,7 +62,9 @@ namespace Cause.SecurityManagement.Core.Services
         /// Logs in the system whose API key is <paramref name="secretApiKey"/> and stores its new session. The row
         /// holds the hash of each token once <see cref="IStoredSecretFormatPolicy.WritesNewFormats"/> is <c>true</c>,
         /// and a key stored as is is replaced by its hash with a conditional update just before the session row is saved. When refresh tokens can expire, the
-        /// system's expired rows are deleted first.
+        /// system's expired rows are deleted first. Once the session row is saved, the system is read again; when its
+        /// key changed or it was deactivated in the meantime, the new row is deleted and the login fails like an
+        /// unknown key.
         /// </summary>
         /// <param name="secretApiKey">The API key received from the client.</param>
         /// <param name="cancellationToken">Cancels the operation.</param>
@@ -86,6 +88,12 @@ namespace Cause.SecurityManagement.Core.Services
             var refreshToken = generator.GenerateRefreshToken();
             var storedToken = GenerateExternalSystemToken(ToStoredValue(accessToken), ToStoredValue(refreshToken), externalSystemFound);
             await repository.AddTokenAsync(storedToken, cancellationToken);
+            if (!await repository.ApiKeyStillMatchesAsync(externalSystemFound.Id, secretApiKey, CancellationToken.None))
+            {
+                await repository.RemoveTokenAsync(storedToken.Id, CancellationToken.None);
+                return (null, null);
+            }
+
             return (CopyWithPresentedValues(storedToken, accessToken, refreshToken), externalSystemFound);
         }
 

@@ -16,5 +16,8 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
         /// <summary>The system is inactive.</summary>
         InactiveSystem,
+
+        /// <summary>A system with the same name already exists, compared case-insensitively on the trimmed name.</summary>
+        NameAlreadyUsed,
     }
 }

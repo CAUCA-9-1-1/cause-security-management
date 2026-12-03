@@ -41,6 +41,7 @@ namespace Cause.SecurityManagement.Tests.Services
             generator = Substitute.For<ITokenGenerator>();
             formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
             formatPolicy.WritesNewFormats.Returns(false);
+            repository.ApiKeyStillMatchesAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
             configuration = new SecurityConfiguration { RefreshTokenCanExpire = true };
             service = new ExternalSystemAuthenticationService(repository, reader, generator, formatPolicy, Options.Create(configuration));
         }
@@ -179,6 +180,34 @@ namespace Cause.SecurityManagement.Tests.Services
                 repository.AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
             });
             someExternalSystem.ApiKey.Should().Be("known-key");
+        }
+
+        [Test]
+        public async Task KeyChangedBetweenTheLookupAndTheSave_WhenLoggingIn_ShouldFailAndDeleteTheNewSessionRow()
+        {
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            repository.ApiKeyStillMatchesAsync(someExternalSystem.Id, "known-key", Arg.Any<CancellationToken>()).Returns(false);
+            ExternalSystemToken addedRow = null;
+            repository.AddTokenAsync(Arg.Do<ExternalSystemToken>(row => addedRow = row), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
+
+            var (token, system) = await service.LoginAsync("known-key", new CancellationTokenSource().Token);
+
+            token.Should().BeNull();
+            system.Should().BeNull();
+            addedRow.Should().NotBeNull();
+            await repository.Received(1).RemoveTokenAsync(addedRow.Id, CancellationToken.None);
+        }
+
+        [Test]
+        public async Task KeyStillMatching_WhenLoggingIn_ShouldKeepTheSessionRow()
+        {
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+
+            await service.LoginAsync("known-key");
+
+            await repository.DidNotReceive().RemoveTokenAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
         }
 
         [Test]

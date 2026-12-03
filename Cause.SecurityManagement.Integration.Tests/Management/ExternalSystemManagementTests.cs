@@ -47,7 +47,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task CreatedTokenSystem_WhenLoggingInWithTheReturnedKey_LogsInAndTheKeyIsStoredHashed()
     {
-        var created = await _management.CreateTokenSystemAsync("Created by the service");
+        var created = (await _management.CreateTokenSystemAsync("Created by the service")).Key!;
 
         var (token, system) = await _authService.LoginAsync(created.ApiKey);
 
@@ -60,7 +60,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     public async Task CreatedTokenSystem_BeforeTheUpgradeDate_StoresTheKeyAsIsAndLogsIn()
     {
         new SecurityManagementOptions().DelayStoredSecretUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
-        var created = await _management.CreateTokenSystemAsync("Created before the date");
+        var created = (await _management.CreateTokenSystemAsync("Created before the date")).Key!;
 
         var (token, _) = await _authService.LoginAsync(created.ApiKey);
 
@@ -69,9 +69,20 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task SystemNamedWithADifferentCase_WhenCreatingAnotherWithThePaddedName_IsRefusedOnPostgreSql()
+    {
+        var name = $"Case {Guid.NewGuid():N}";
+        await _management.CreateTokenSystemAsync(name);
+
+        var result = await _management.CreateTokenSystemAsync($"  {name.ToUpperInvariant()} ");
+
+        result.Outcome.Should().Be(ExternalSystemKeyOutcome.NameAlreadyUsed);
+    }
+
+    [Test]
     public async Task Systems_WhenListed_NeverCarryAKey()
     {
-        var created = await _management.CreateTokenSystemAsync("Listed system");
+        var created = (await _management.CreateTokenSystemAsync("Listed system")).Key!;
         new ExternalSystemBuilder(Context).WithCertificateSubject("CN=listed").Build();
 
         var systems = await _management.ListAsync();
@@ -83,7 +94,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task NewKey_WhenGenerated_RefusesTheOldKeyEndsTheOldSessionsAndAcceptsTheNewKey()
     {
-        var created = await _management.CreateTokenSystemAsync("Rotated system");
+        var created = (await _management.CreateTokenSystemAsync("Rotated system")).Key!;
         var (oldSession, _) = await _authService.LoginAsync(created.ApiKey);
         ReadStoredTokens(created.Id).Should().ContainSingle();
         Context.ChangeTracker.Clear();
@@ -107,8 +118,8 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task NewKey_WhenGeneratedForOneSystem_LeavesTheSessionsOfOtherSystemsAlone()
     {
-        var rotated = await _management.CreateTokenSystemAsync("Rotated");
-        var other = await _management.CreateTokenSystemAsync("Other");
+        var rotated = (await _management.CreateTokenSystemAsync("Rotated")).Key!;
+        var other = (await _management.CreateTokenSystemAsync("Other")).Key!;
         await _authService.LoginAsync(other.ApiKey);
         Context.ChangeTracker.Clear();
 
@@ -133,7 +144,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task InactiveSystem_WhenAskedForANewKey_IsRefusedAndKeepsItsKey()
     {
-        var created = await _management.CreateTokenSystemAsync("Soon inactive");
+        var created = (await _management.CreateTokenSystemAsync("Soon inactive")).Key!;
         await _management.DeactivateAsync(created.Id);
 
         var result = await _management.GenerateNewKeyAsync(created.Id);
@@ -153,7 +164,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task DeactivatedSystem_WhenLoggingInOrRefreshing_IsRefusedAndItsSessionsAreGone()
     {
-        var created = await _management.CreateTokenSystemAsync("Deactivated system");
+        var created = (await _management.CreateTokenSystemAsync("Deactivated system")).Key!;
         var (session, _) = await _authService.LoginAsync(created.ApiKey);
         Context.ChangeTracker.Clear();
 
@@ -173,7 +184,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task DeactivatedSystem_WhenDeactivatedAgain_StillSucceeds()
     {
-        var created = await _management.CreateTokenSystemAsync("Deactivated twice");
+        var created = (await _management.CreateTokenSystemAsync("Deactivated twice")).Key!;
         await _management.DeactivateAsync(created.Id);
 
         var found = await _management.DeactivateAsync(created.Id);

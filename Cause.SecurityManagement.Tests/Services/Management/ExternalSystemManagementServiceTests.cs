@@ -76,7 +76,7 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         [Test]
         public async Task PolicyWritingNewFormats_CreateTokenSystemAsync_ShouldStoreTheHashAndReturnTheClearKey()
         {
-            var created = await service.CreateTokenSystemAsync("  Billing  ");
+            var created = (await service.CreateTokenSystemAsync("  Billing  ")).Key!;
 
             created.ApiKey.Should().MatchRegex(Base64UrlKeyOf32Bytes().ToString());
             created.Name.Should().Be("Billing");
@@ -92,7 +92,7 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         {
             formatPolicy.WritesNewFormats.Returns(false);
 
-            var created = await service.CreateTokenSystemAsync("Billing");
+            var created = (await service.CreateTokenSystemAsync("Billing")).Key!;
 
             var stored = await context.ExternalSystems.AsNoTracking().SingleAsync(system => system.Id == created.Id);
             stored.ApiKey.Should().Be(created.ApiKey);
@@ -101,10 +101,47 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         [Test]
         public async Task Twice_CreateTokenSystemAsync_ShouldGenerateDifferentKeys()
         {
-            var first = await service.CreateTokenSystemAsync("One");
-            var second = await service.CreateTokenSystemAsync("Two");
+            var first = (await service.CreateTokenSystemAsync("One")).Key!;
+            var second = (await service.CreateTokenSystemAsync("Two")).Key!;
 
             first.ApiKey.Should().NotBe(second.ApiKey);
+        }
+
+        [TestCase("Billing")]
+        [TestCase("  billing ")]
+        [TestCase("BILLING")]
+        public async Task NameAlreadyUsed_CreateTokenSystemAsync_ShouldReturnNameAlreadyUsedAndStoreNothing(string name)
+        {
+            await AddSystemAsync(name: "Billing");
+
+            var result = await service.CreateTokenSystemAsync(name);
+
+            result.Outcome.Should().Be(ExternalSystemKeyOutcome.NameAlreadyUsed);
+            result.Key.Should().BeNull();
+            (await context.ExternalSystems.CountAsync()).Should().Be(1);
+            logger.Informations.Should().BeEmpty();
+        }
+
+        [Test]
+        public async Task NameUsedByAnInactiveSystem_CreateTokenSystemAsync_ShouldStillBeRefused()
+        {
+            await AddSystemAsync(name: "Billing", isActive: false);
+
+            var result = await service.CreateTokenSystemAsync("Billing");
+
+            result.Outcome.Should().Be(ExternalSystemKeyOutcome.NameAlreadyUsed);
+        }
+
+        [Test]
+        public async Task NewKeyAndDeactivation_WhenTheRequestIsCancelled_ShouldStillEndTheSessionsWithoutTheRequestToken()
+        {
+            var system = await AddSystemAsync(apiKey: "key");
+            using var requestAborted = new CancellationTokenSource();
+
+            await service.GenerateNewKeyAsync(system.Id, requestAborted.Token);
+            await service.DeactivateAsync(system.Id, requestAborted.Token);
+
+            await repository.Received(2).RemoveAllTokensAsync(system.Id, CancellationToken.None);
         }
 
         [TestCase(null)]
@@ -227,7 +264,7 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         [Test]
         public async Task EveryAction_ShouldLogTheCallerAndTheSystemAndNeverAKey()
         {
-            var created = await service.CreateTokenSystemAsync("Billing");
+            var created = (await service.CreateTokenSystemAsync("Billing")).Key!;
             var regenerated = await service.GenerateNewKeyAsync(created.Id);
             await service.DeactivateAsync(created.Id);
             await service.ListAsync();
@@ -242,9 +279,10 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         private async Task<ExternalSystem> AddSystemAsync(
             ExternalSystemAuthenticationType authenticationType = ExternalSystemAuthenticationType.Token,
             string apiKey = "key",
-            bool isActive = true)
+            bool isActive = true,
+            string name = "System")
         {
-            var system = new ExternalSystem { Name = "System", ApiKey = apiKey, AuthenticationType = authenticationType, IsActive = isActive };
+            var system = new ExternalSystem { Name = name, ApiKey = apiKey, AuthenticationType = authenticationType, IsActive = isActive };
             context.ExternalSystems.Add(system);
             await context.SaveChangesAsync();
             context.ChangeTracker.Clear();

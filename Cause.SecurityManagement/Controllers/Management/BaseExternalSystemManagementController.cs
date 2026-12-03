@@ -44,6 +44,9 @@ public abstract class BaseExternalSystemManagementController(
     /// <summary>The translation key answered as the detail of the 409 for a certificate system.</summary>
     public const string CertificateSystemKey = "externalSystems.key.certificateSystem";
 
+    /// <summary>The translation key answered as the detail of the 409 when the name of a new system is already used.</summary>
+    public const string NameAlreadyUsedKey = "externalSystems.name.alreadyUsed";
+
     /// <summary>The translation key answered as the detail of the 409 for an inactive system.</summary>
     public const string InactiveSystemKey = "externalSystems.key.inactiveSystem";
 
@@ -68,14 +71,16 @@ public abstract class BaseExternalSystemManagementController(
     [ProducesResponseType<ExternalSystemKeyDto>(StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [SwaggerResponse(StatusCodes.Status201Created, "The new system and its API key, which is shown only in this response", typeof(ExternalSystemKeyDto))]
     [SwaggerResponse(StatusCodes.Status400BadRequest, "The name is missing or longer than 50 characters", typeof(ValidationProblemDetails))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status409Conflict, "A system with the same name already exists, compared case-insensitively; the detail is a translation key", typeof(ProblemDetails))]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
     [SwaggerOperation(
         Summary = "Creates a token external system",
-        Description = "Creates an active system that logs in with an API key, and generates its key: 32 random bytes encoded in base64url. The key is returned in this response only, with Cache-Control: no-store; it is stored in the format the library currently writes (hashed once the upgrade date has passed) and cannot be read again. The name is required and at most 50 characters. Requires an authenticated caller the host allows to manage external systems.")]
+        Description = "Creates an active system that logs in with an API key, and generates its key: 32 random bytes encoded in base64url. The key is returned in this response only, with Cache-Control: no-store; it is stored in the format the library currently writes (hashed once the upgrade date has passed) and cannot be read again. The name is required, at most 50 characters, and must not be used by another system, compared case-insensitively on the trimmed name (409). Requires an authenticated caller the host allows to manage external systems.")]
     public virtual async Task<ActionResult<ExternalSystemKeyDto>> CreateExternalSystemAsync([FromBody] ExternalSystemCreationDto? creation, CancellationToken cancellationToken)
     {
         creation ??= new ExternalSystemCreationDto();
@@ -87,9 +92,12 @@ public abstract class BaseExternalSystemManagementController(
             return ValidationProblem(ModelState);
         }
 
-        var key = await ExternalSystemService.CreateTokenSystemAsync(creation.Name, cancellationToken);
+        var result = await ExternalSystemService.CreateTokenSystemAsync(creation.Name, cancellationToken);
+        if (result.Outcome == ExternalSystemKeyOutcome.NameAlreadyUsed)
+            return Conflict(CreateConflict(NameAlreadyUsedKey));
+
         DisableCaching();
-        return StatusCode(StatusCodes.Status201Created, key);
+        return StatusCode(StatusCodes.Status201Created, result.Key);
     }
 
     [HttpPost("{externalSystemId:guid}/key")]

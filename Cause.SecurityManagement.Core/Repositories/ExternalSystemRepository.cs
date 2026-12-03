@@ -91,6 +91,25 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ConfigureAwait(false);
         }
 
+        public async Task<bool> ApiKeyStillMatchesAsync(Guid idExternalSystem, string presentedApiKey, CancellationToken cancellationToken = default)
+        {
+            var storedApiKeys = await context.ExternalSystems.AsNoTracking()
+                .Where(externalSystem => externalSystem.Id == idExternalSystem && externalSystem.IsActive
+                    && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .Select(externalSystem => externalSystem.ApiKey)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return storedApiKeys.Exists(storedApiKey => StoredSecret.Matches(storedApiKey, presentedApiKey));
+        }
+
+        public async Task RemoveTokenAsync(Guid idExternalSystemToken, CancellationToken cancellationToken = default)
+        {
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.Id == idExternalSystemToken)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         public async Task<bool> UpdateApiKeyAsync(Guid idExternalSystem, string currentStoredKey, string newStoredKey, CancellationToken cancellationToken = default)
         {
             var updatedRows = await context.ExternalSystems

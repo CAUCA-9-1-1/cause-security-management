@@ -53,7 +53,7 @@ namespace Cause.SecurityManagement.Core.Repositories
         public List<UserPermission> GetForUser(Guid userId)
         {
             return context.UserPermissions.AsNoTracking()
-                .Where(uc => uc.IdUser == userId)
+                .Where(uc => uc.IdUser == userId && context.Users.Any(user => user.Id == userId && user.IsActive))
                 .Include(uc => uc.Permission)
                 .ToList();
         }

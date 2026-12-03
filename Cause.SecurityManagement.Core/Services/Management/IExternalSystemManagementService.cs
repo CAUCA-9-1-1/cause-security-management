@@ -22,8 +22,8 @@ namespace Cause.SecurityManagement.Core.Services.Management
         /// </summary>
         /// <param name="name">The name of the system.</param>
         /// <param name="cancellationToken">Cancels the operation.</param>
-        /// <returns>The new system and its key in clear.</returns>
-        Task<ExternalSystemKeyDto> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default);
+        /// <returns><see cref="ExternalSystemKeyOutcome.Generated"/> with the new system and its key in clear, or <see cref="ExternalSystemKeyOutcome.NameAlreadyUsed"/>.</returns>
+        Task<ExternalSystemKeyResult> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// Replaces the API key of an active token system, then ends all of its sessions.

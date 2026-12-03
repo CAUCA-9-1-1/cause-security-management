@@ -31,7 +31,7 @@ namespace Cause.SecurityManagement.Core.Repositories
         {
             return
                 from userGroup in context.UserGroups
-                where userGroup.IdUser == userId
+                where userGroup.IdUser == userId && context.Users.Any(user => user.Id == userId && user.IsActive)
                 from groupPermission in userGroup.Group.Permissions
                 select groupPermission;
         }

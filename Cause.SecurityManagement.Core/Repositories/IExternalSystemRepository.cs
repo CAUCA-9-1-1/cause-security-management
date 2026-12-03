@@ -46,6 +46,23 @@ namespace Cause.SecurityManagement.Core.Repositories
         Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Reads the stored API key of the system again, bypassing the tracked entities, and compares it with the
+        /// presented key.
+        /// </summary>
+        /// <param name="idExternalSystem">The system.</param>
+        /// <param name="presentedApiKey">The key received from the client.</param>
+        /// <param name="cancellationToken">Cancels the operation.</param>
+        /// <returns><c>true</c> when the system is still active, still a token system and its stored key still matches.</returns>
+        Task<bool> ApiKeyStillMatchesAsync(Guid idExternalSystem, string presentedApiKey, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Deletes one session row.
+        /// </summary>
+        /// <param name="idExternalSystemToken">The session row.</param>
+        /// <param name="cancellationToken">Cancels the operation.</param>
+        Task RemoveTokenAsync(Guid idExternalSystemToken, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// Replaces the stored API key of a system, only when it still holds <paramref name="currentStoredKey"/>, so
         /// that a key replaced in the meantime is never overwritten.
         /// </summary>

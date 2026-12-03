@@ -16,8 +16,10 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Cause.SecurityManagement.Core.Services.Management
 {
     /// <summary>
-    /// Lists, creates and deactivates external systems and replaces their API keys. The change is saved before the
-    /// sessions are deleted, so that no new session can start with a replaced key or on a deactivated system.
+    /// Lists, creates and deactivates external systems and replaces their API keys. The change is saved first and the
+    /// sessions are deleted right after, without the request cancellation token. A login that matched the old key or
+    /// the active system before the save removes its own session when it sees the change, see
+    /// <see cref="Core.Services.ExternalSystemAuthenticationService"/>.
     /// </summary>
     /// <typeparam name="TUser">The user type of the security context.</typeparam>
     /// <param name="context">The security context.</param>
@@ -56,14 +58,19 @@ namespace Cause.SecurityManagement.Core.Services.Management
             return externalSystems;
         }
 
-        public async Task<ExternalSystemKeyDto> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default)
+        public async Task<ExternalSystemKeyResult> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+            var trimmedName = name.Trim();
+            var lowerCaseName = trimmedName.ToLowerInvariant();
+            if (await context.ExternalSystems.AsNoTracking().AnyAsync(candidate => candidate.Name.ToLower() == lowerCaseName, cancellationToken))
+                return new ExternalSystemKeyResult(ExternalSystemKeyOutcome.NameAlreadyUsed);
 
             var apiKey = GenerateApiKey();
             var externalSystem = new ExternalSystem
             {
-                Name = name.Trim(),
+                Name = trimmedName,
                 AuthenticationType = ExternalSystemAuthenticationType.Token,
                 IsActive = true,
                 ApiKey = ToStoredKey(apiKey),
@@ -72,7 +79,9 @@ namespace Cause.SecurityManagement.Core.Services.Management
             await context.SaveChangesAsync(cancellationToken);
 
             LogAction("created a token external system", externalSystem.Id);
-            return new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey };
+            return new ExternalSystemKeyResult(
+                ExternalSystemKeyOutcome.Generated,
+                new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey });
         }
 
         public async Task<ExternalSystemKeyResult> GenerateNewKeyAsync(Guid externalSystemId, CancellationToken cancellationToken = default)
@@ -88,7 +97,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
             var apiKey = GenerateApiKey();
             externalSystem.ApiKey = ToStoredKey(apiKey);
             await context.SaveChangesAsync(cancellationToken);
-            await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
+            await repository.RemoveAllTokensAsync(externalSystem.Id, CancellationToken.None);
 
             LogAction("generated a new API key and ended the sessions", externalSystem.Id);
             return new ExternalSystemKeyResult(
@@ -104,7 +113,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
             externalSystem.IsActive = false;
             await context.SaveChangesAsync(cancellationToken);
-            await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
+            await repository.RemoveAllTokensAsync(externalSystem.Id, CancellationToken.None);
 
             LogAction("deactivated the external system and ended its sessions", externalSystem.Id);
             return true;
