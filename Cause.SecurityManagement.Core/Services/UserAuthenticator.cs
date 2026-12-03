@@ -2,6 +2,7 @@ using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Microsoft.Extensions.Options;
 using System;
 using System.Threading;
@@ -18,9 +19,10 @@ public class UserAuthenticator<TUser>(
     ITokenGenerator generator,
     IUserTokenGenerator userTokenGenerator,
     IOptions<SecurityConfiguration> configuration,
+    IPasswordHashService passwordHashService,
     IEmailForUserModificationSender emailSender = null,
     ILogger<UserAuthenticator<TUser>> logger = null)
-    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, configuration), IUserAuthenticator
+    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, passwordHashService, logger), IUserAuthenticator
     where TUser : User, new()
 {
     private readonly SecurityConfiguration configuration = configuration.Value;

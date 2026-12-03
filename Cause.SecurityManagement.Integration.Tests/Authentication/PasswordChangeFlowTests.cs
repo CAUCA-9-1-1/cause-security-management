@@ -300,7 +300,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         changed.Should().BeFalse();
         (await _authenticator.IsLoggedInAsync(login!.RefreshToken)).Should().BeTrue();
         await using var refreshedContext = DatabaseFixture.CreateContext();
-        refreshedContext.Users.Find(user.Id)!.Password.Should().Be(EncodePassword(builder.PlainPassword));
+        (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
         _emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }
 
@@ -315,7 +315,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
 
         changed.Should().BeFalse();
         await using var refreshedContext = DatabaseFixture.CreateContext();
-        refreshedContext.Users.Find(user.Id)!.Password.Should().Be(EncodePassword(builder.PlainPassword));
+        (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
     }
 
     [Test]
@@ -353,7 +353,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
 
         changed.Should().BeFalse();
         using var refreshedContext = DatabaseFixture.CreateContext();
-        refreshedContext.Users.Find(user.Id)!.Password.Should().Be(EncodePassword(builder.PlainPassword));
+        (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
         _emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }
 }

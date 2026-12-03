@@ -5,6 +5,14 @@ using Cause.SecurityManagement.Models.Configuration;
 
 using Cause.SecurityManagement.Core.Services;
 
+using Cause.SecurityManagement.Core.Services.Passwords;
+
+using Cause.SecurityManagement.Core.Services.Secrets;
+
+using Microsoft.AspNetCore.Identity;
+
+using Microsoft.Extensions.Options;
+
 using Microsoft.AspNetCore.Http;
 
 using Microsoft.EntityFrameworkCore;
@@ -23,6 +31,8 @@ namespace Cause.SecurityManagement.Integration.Tests.Infrastructure;
 /// </summary>
 public abstract class IntegrationTestBase
 {
+    protected const int LowIterationCount = 1_000;
+
     protected TestSecurityContext Context { get; private set; } = null!;
     protected TestCurrentUserService CurrentUserService { get; private set; } = null!;
     protected TestValidationCodeSender ValidationCodeSender { get; private set; } = null!;
@@ -92,6 +102,11 @@ public abstract class IntegrationTestBase
         services.InjectSecurityServices<TestUser>(opts =>
             opts.UseMultiFactorAuthentication<TestValidationCodeSender>());
 
+        services.Replace(ServiceDescriptor.Singleton<IPasswordHashService>(provider => new PasswordHashService(
+            provider.GetRequiredService<IStoredSecretFormatPolicy>(),
+            provider.GetRequiredService<IOptions<SecurityConfiguration>>(),
+            LowIterationCount)));
+
         // Override the sender with our capturing test double (singleton so tests can read LastSentCode)
         services.AddSingleton<IAuthenticationValidationCodeSender<TestUser>>(ValidationCodeSender);
 
@@ -102,8 +117,11 @@ public abstract class IntegrationTestBase
     protected T Resolve<T>() where T : notnull
         => _scope.ServiceProvider.GetRequiredService<T>();
 
-    protected string EncodePassword(string password)
-        => new PasswordGenerator().EncodePassword(password, TestConfiguration.PackageName);
+    protected string EncodeLegacyPassword(string password)
+        => LegacyPasswordHash.Encode(password, TestConfiguration.PackageName);
+
+    protected async Task<bool> PasswordVerifiesAsync(string? storedHash, string password)
+        => await Resolve<IPasswordHashService>().VerifyAsync(storedHash!, password) != PasswordVerificationResult.Failed;
 
     protected DbContextOptions<TestSecurityContext> CreateDbOptions()
         => new DbContextOptionsBuilder<TestSecurityContext>()

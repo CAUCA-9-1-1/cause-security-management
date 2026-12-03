@@ -39,7 +39,7 @@ public class PasswordHashServiceTests
 
     private static string LegacyHash(string password)
     {
-        return new PasswordGenerator().EncodePassword(password, PackageName);
+        return LegacyPasswordHash.Encode(password, PackageName);
     }
 
     private static string BuildVersionThreeHash(uint iterationCount)

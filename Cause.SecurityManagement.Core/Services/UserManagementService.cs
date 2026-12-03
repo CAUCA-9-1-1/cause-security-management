@@ -3,12 +3,12 @@ using Cause.SecurityManagement.Models.DataTransferObjects;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -21,6 +21,7 @@ namespace Cause.SecurityManagement.Core.Services
         IUserRepository<TUser> userRepository,
         IUserGroupPermissionService userGroupPermissionService,
         IUserPermissionService userPermissionService,
+        IPasswordHashService passwordHashService,
         IEmailForUserModificationSender emailSender = null,
         ILogger<UserManagementService<TUser>> logger = null)
         : IUserManagementService<TUser>
@@ -53,7 +54,7 @@ namespace Cause.SecurityManagement.Core.Services
             UpdateUserPermission(user);
             await UpdatePasswordAsync(user, true, cancellationToken).ConfigureAwait(false);
 
-            if (passwordWasSupplied)
+            if (passwordWasSupplied || !user.IsActive)
                 await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
 
             await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -73,8 +74,7 @@ namespace Cause.SecurityManagement.Core.Services
                     user.PasswordMustBeResetAfterLogin = true;
                 }
 
-                user.Password =
-                    new PasswordGenerator().EncodePassword(user.Password, SecurityConfiguration.PackageName);
+                user.Password = await passwordHashService.HashAsync(user.Password, cancellationToken).ConfigureAwait(false);
             }
             else
                 user.Password = await userRepository.GetPasswordAsync(user.Id, cancellationToken).ConfigureAwait(false);
@@ -167,28 +167,20 @@ namespace Cause.SecurityManagement.Core.Services
             if (user == null)
                 return false;
 
-            if (!CurrentPasswordIsAccepted(user, currentPassword))
+            if (!await CurrentPasswordIsAcceptedAsync(user, currentPassword, cancellationToken).ConfigureAwait(false))
                 return false;
 
             await SaveNewPasswordAsync(user, newPassword, userMustResetPasswordAtNextLogin, keptAccessToken, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
-        private bool CurrentPasswordIsAccepted(TUser user, string currentPassword)
+        private async Task<bool> CurrentPasswordIsAcceptedAsync(TUser user, string currentPassword, CancellationToken cancellationToken)
         {
             if (string.IsNullOrEmpty(currentPassword))
                 return SecurityManagementOptions.MissingCurrentPasswordIsAccepted(TimeProvider.System.GetUtcNow());
 
-            var encodedCurrentPassword = new PasswordGenerator().EncodePassword(currentPassword, SecurityConfiguration.PackageName);
-            return EncodedPasswordsAreEqual(user.Password, encodedCurrentPassword);
-        }
-
-        private static bool EncodedPasswordsAreEqual(string storedPassword, string encodedPassword)
-        {
-            if (storedPassword == null)
-                return false;
-
-            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(storedPassword), Encoding.UTF8.GetBytes(encodedPassword));
+            var verification = await passwordHashService.VerifyAsync(user.Password, currentPassword, cancellationToken).ConfigureAwait(false);
+            return verification != PasswordVerificationResult.Failed;
         }
 
         public virtual async Task<bool> ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken cancellationToken = default)
@@ -210,7 +202,7 @@ namespace Cause.SecurityManagement.Core.Services
                 await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
             else
                 await userRepository.RemoveAllTokensExceptAsync(user.Id, keptAccessToken, cancellationToken).ConfigureAwait(false);
-            user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
+            user.Password = await passwordHashService.HashAsync(newPassword, cancellationToken).ConfigureAwait(false);
             user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
             await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             PasswordChangeFollowUp.NotifyUser(emailSender, logger, user);
@@ -223,6 +215,7 @@ namespace Cause.SecurityManagement.Core.Services
             {
                 user.IsActive = false;
                 await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
                 return true;
             }
 

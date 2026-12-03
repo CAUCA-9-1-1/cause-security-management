@@ -3,11 +3,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
-using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Cause.SecurityManagement.Core.Repositories;
-using Microsoft.Extensions.Options;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Logging;
 
 namespace Cause.SecurityManagement.Core.Services;
 
@@ -16,11 +17,11 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     IAuthenticableEntityRepository<TEntity> repository,
     IAuthenticationMultiFactorHandler<TEntity> multiFactorHandler,
     IEntityTokenGenerator<TEntityToken> entityTokenGenerator,
-    IOptions<SecurityConfiguration> configuration) : IEntityAuthenticator
+    IPasswordHashService passwordHashService,
+    ILogger logger = null) : IEntityAuthenticator
     where TEntity : class, IAuthenticableEntity
     where TEntityToken : BaseToken
 {
-    private readonly SecurityConfiguration configuration = configuration.Value;
     protected readonly IAuthenticationMultiFactorHandler<TEntity> MultiFactorHandler = multiFactorHandler;
 
     public virtual async Task<LoginResult> LoginAsync(string userName, string password, CancellationToken cancellationToken = default)
@@ -96,11 +97,39 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
 
     protected virtual async Task<(TEntity user, string rolesToGive)> GetEntityAsync(string userName, string password, CancellationToken cancellationToken)
     {
-        var encodedPassword = new PasswordGenerator().EncodePassword(password, configuration.PackageName);
-        var entityFound = await repository.GetEntityAsync(userName, encodedPassword, cancellationToken);
-        if (entityFound == null)
+        var candidates = await repository.GetActiveEntitiesByUserNameAsync(userName, cancellationToken);
+        if (candidates.Count == 0)
+        {
+            await passwordHashService.VerifyAgainstDummyAsync(password, cancellationToken);
             return (null, null);
-        return (entityFound, GetRoleFromUser(entityFound));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var verification = await passwordHashService.VerifyAsync(candidate.Password, password, cancellationToken);
+            if (verification == PasswordVerificationResult.Failed)
+                continue;
+
+            if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+                await TryUpgradePasswordHashAsync(candidate, password, cancellationToken);
+
+            return (candidate, GetRoleFromUser(candidate));
+        }
+
+        return (null, null);
+    }
+
+    private async Task TryUpgradePasswordHashAsync(TEntity entity, string password, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var newHash = await passwordHashService.HashAsync(password, cancellationToken);
+            await repository.UpdatePasswordHashAsync(entity.Id, entity.Password, newHash, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger?.LogWarning(exception, "The stored password of entity {EntityId} could not be upgraded to the current format; the login continues.", entity.Id);
+        }
     }
 
     private string GetRoleFromUser(TEntity entity)
@@ -140,7 +169,7 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
             return false;
 
         await OnPasswordChangingAsync(entity, cancellationToken).ConfigureAwait(false);
-        entity.Password = new PasswordGenerator().EncodePassword(newPassword, configuration.PackageName);
+        entity.Password = await passwordHashService.HashAsync(newPassword, cancellationToken).ConfigureAwait(false);
         entity.PasswordMustBeResetAfterLogin = false;
         await repository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await OnPasswordChangedAsync(entity, cancellationToken).ConfigureAwait(false);

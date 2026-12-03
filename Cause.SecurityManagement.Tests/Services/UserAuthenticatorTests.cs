@@ -9,6 +9,12 @@ using Cause.SecurityManagement.Core.Repositories;
 
 using Cause.SecurityManagement.Core.Services;
 
+using Cause.SecurityManagement.Core.Services.Passwords;
+
+using Cause.SecurityManagement.Core.Services.Secrets;
+
+using Microsoft.AspNetCore.Identity;
+
 using AwesomeAssertions;
 
 using Microsoft.Extensions.Options;
@@ -18,6 +24,8 @@ using NSubstitute;
 using NUnit.Framework;
 
 using System;
+
+using System.Collections.Generic;
 
 using System.Threading.Tasks;
 
@@ -40,6 +48,8 @@ public class UserAuthenticatorTests
     private ICurrentUserService currentUserService;
     private IAuthenticationMultiFactorHandler<User> multiAuthHandler;
     private IUserTokenGenerator userTokenGenerator;
+    private IStoredSecretFormatPolicy formatPolicy;
+    private IPasswordHashService passwordHashService;
     private IEmailForUserModificationSender emailSender;
     private ILogger<UserAuthenticator<User>> logger;
     private UserAuthenticator<User> service;
@@ -57,9 +67,12 @@ public class UserAuthenticatorTests
         managementService = Substitute.For<IUserPermissionService>();
         generator = Substitute.For<ITokenGenerator>();
         userTokenGenerator = Substitute.For<IUserTokenGenerator>();
+        formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
+        formatPolicy.WritesNewFormats.Returns(true);
+        passwordHashService = new PasswordHashService(formatPolicy, Options.Create(configuration), 1_000);
         emailSender = Substitute.For<IEmailForUserModificationSender>();
         logger = Substitute.For<ILogger<UserAuthenticator<User>>>();
-        service = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), emailSender, logger);
+        service = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService, emailSender, logger);
         options = new SecurityManagementOptions();
     }
 
@@ -95,7 +108,7 @@ public class UserAuthenticatorTests
         var result = await service.ChangePasswordAsync("newPassword", cancellationToken);
 
         result.Should().BeTrue();
-        someUser.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", configuration.PackageName));
+        (await passwordHashService.VerifyAsync(someUser.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
         someUser.PasswordMustBeResetAfterLogin.Should().BeFalse();
         Received.InOrder(() =>
         {
@@ -108,7 +121,7 @@ public class UserAuthenticatorTests
     [Test]
     public async Task NoEmailSenderRegistered_WhenChangingPassword_ShouldStillRevokeAllTokens()
     {
-        var serviceWithoutSender = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration));
+        var serviceWithoutSender = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration), passwordHashService);
         var someUser = new User { Id = someUserId, IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
         repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
@@ -146,7 +159,7 @@ public class UserAuthenticatorTests
         var result = await service.ChangePasswordAsync("newPassword");
 
         result.Should().BeTrue();
-        someUser.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", configuration.PackageName));
+        (await passwordHashService.VerifyAsync(someUser.Password, "newPassword")).Should().Be(PasswordVerificationResult.Success);
         await repository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         logger.ReceivedCalls()
             .Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)call.GetArguments()[0] == LogLevel.Error)
@@ -189,7 +202,7 @@ public class UserAuthenticatorTests
     {
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Is(somePassword), Arg.Any<CancellationToken>()).Returns((User)null);
+        repository.GetActiveEntitiesByUserNameAsync(Arg.Is(someUserName), Arg.Any<CancellationToken>()).Returns(new List<User>());
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
@@ -202,10 +215,10 @@ public class UserAuthenticatorTests
     {
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = true };
+        var someUser = new User { UserName = "asdf", Password = await passwordHashService.HashAsync(somePassword), PasswordMustBeResetAfterLogin = true };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer};
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
-        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetActiveEntitiesByUserNameAsync(Arg.Is(someUserName), Arg.Any<CancellationToken>()).Returns(new List<User> { someUser });
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
@@ -220,9 +233,9 @@ public class UserAuthenticatorTests
     {
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
+        var someUser = new User { UserName = "asdf", Password = await passwordHashService.HashAsync(somePassword), PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer };
-        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetActiveEntitiesByUserNameAsync(Arg.Is(someUserName), Arg.Any<CancellationToken>()).Returns(new List<User> { someUser });
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
 
         var result = await service.LoginAsync(someUserName, somePassword);
@@ -239,9 +252,9 @@ public class UserAuthenticatorTests
         options.UseMultiFactorAuthentication<IAuthenticationValidationCodeSender<User>>();
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
+        var someUser = new User { UserName = "asdf", Password = await passwordHashService.HashAsync(somePassword), PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken();
-        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetActiveEntitiesByUserNameAsync(Arg.Is(someUserName), Arg.Any<CancellationToken>()).Returns(new List<User> { someUser });
         userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
 
         var result = await service.LoginAsync(someUserName, somePassword);

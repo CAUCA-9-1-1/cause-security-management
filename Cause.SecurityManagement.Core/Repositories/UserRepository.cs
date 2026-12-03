@@ -36,10 +36,21 @@ namespace Cause.SecurityManagement.Core.Repositories
                     .SingleOrDefaultAsync(user => user.Id == entityId && user.IsActive, cancellationToken);
         }
 
-        public Task<TUser> GetEntityAsync(string userName, string password, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyList<TUser>> GetActiveEntitiesByUserNameAsync(string userName, CancellationToken cancellationToken = default)
         {
-            return context.Users
-                .SingleOrDefaultAsync(user => user.UserName == userName && user.Password.ToUpper() == password && user.IsActive, cancellationToken);
+            return await context.Users
+                .Where(user => user.UserName == userName && user.IsActive)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<bool> UpdatePasswordHashAsync(Guid entityId, string currentStoredHash, string newHash, CancellationToken cancellationToken = default)
+        {
+            var updatedRows = await context.Users
+                .Where(user => user.Id == entityId && user.Password == currentStoredHash)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(user => user.Password, newHash), cancellationToken)
+                .ConfigureAwait(false);
+            return updatedRows == 1;
         }
 
         public async Task AddTokenAsync(UserToken token, CancellationToken cancellationToken = default)

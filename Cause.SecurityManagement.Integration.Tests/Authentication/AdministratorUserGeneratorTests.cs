@@ -40,6 +40,17 @@ public class AdministratorUserGeneratorTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task NoAdminUser_WhenEnsuringAdminIsCreated_StoresAPasswordInTheCurrentFormatThatVerifies()
+    {
+        await _generator.EnsureAdminIsCreatedAsync();
+
+        using var verificationContext = DatabaseFixture.CreateContext();
+        var admin = verificationContext.Users.Single(user => user.UserName == AdminUserName);
+        admin.Password.Should().HaveLength(84).And.StartWith("AQAAAA");
+        (await PasswordVerifiesAsync(admin.Password, "admincauca")).Should().BeTrue();
+    }
+
+    [Test]
     public async Task ExistingAdminUser_WhenEnsuringAdminIsCreated_LeavesItUntouched()
     {
         var existingAdmin = new UserBuilder(Context, TestConfiguration.PackageName)
