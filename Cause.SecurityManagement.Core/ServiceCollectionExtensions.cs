@@ -7,6 +7,8 @@ using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Core.VersionManagement;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
@@ -28,6 +30,7 @@ public static class ServiceCollectionExtensions
 
         return services
             .AddBaseConfiguration<TUser>()
+            .AddCredentialPrimitives(managementOptions)
             .AddScopedCustomServiceOrDefault<IUserManagementService<TUser>>(managementOptions.CustomUserManagementService, () => services.AddScoped<IUserManagementService<TUser>, UserManagementService<TUser>>())
             .AddScopedCustomServiceOrDefault<IUserAuthenticator>(managementOptions.CustomAuthenticationService, () => services.AddScoped<IUserAuthenticator, UserAuthenticator<TUser>>())
             .AddScopedCustomServiceOrDefault<IUserTokenRefresher>(managementOptions.CustomUserTokenRefresher, () => services.AddScoped<IUserTokenRefresher, UserTokenRefresher<TUser>>())
@@ -37,6 +40,16 @@ public static class ServiceCollectionExtensions
             .AddScopedWhenImplementationIsKnown<IAuthenticationValidationCodeValidator<TUser>>(managementOptions.ValidationCodeValidator)
             .AddScopedWhenImplementationIsKnown<IEmailForUserModificationSender>(managementOptions.EmailForUserModificationSender)
             .AddScopedWhenImplementationIsKnown<IDeviceManager>(managementOptions.DeviceManager);
+    }
+
+    private static IServiceCollection AddCredentialPrimitives(this IServiceCollection services, SecurityManagementOptions managementOptions)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(Options.Create(managementOptions.PasswordRules));
+        services.TryAddSingleton<IStoredSecretFormatPolicy, StoredSecretFormatPolicy>();
+        services.TryAddSingleton<IPasswordHashService, PasswordHashService>();
+        services.TryAddSingleton<IPasswordRuleValidator, PasswordRuleValidator>();
+        return services;
     }
 
     private static IServiceCollection AddBaseConfiguration<TUser>(this IServiceCollection services) where TUser : User, new()

@@ -1,5 +1,6 @@
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using System;
@@ -35,6 +36,14 @@ public class SecurityManagementOptions
     /// </summary>
     public static DateTimeOffset? MissingCurrentPasswordAcceptedUntil { get; private set; }
 
+    /// <summary>
+    /// When set, the previous formats of stored passwords, session tokens and API keys are still written until this
+    /// time. Reset to <c>null</c> by the options constructor; set it through <see cref="DelayStoredSecretUpgradeUntil"/>.
+    /// </summary>
+    public static DateTimeOffset? StoredSecretUpgradeDelayedUntil { get; private set; }
+
+    internal PasswordRuleOptions PasswordRules { get; } = new();
+
     public static bool AuthenticationThrottlingIsEnabled { get; private set; } = true;
     public static bool LogonThrottlingIsEnabled { get; private set; } = true;
     public static bool LogonLockByClientAddressIsEnabled { get; private set; }
@@ -45,6 +54,7 @@ public class SecurityManagementOptions
         MultiFactorAuthenticationIsActivated = false;
         ValidateCurrentPasswordOnPasswordChange = true;
         MissingCurrentPasswordAcceptedUntil = null;
+        StoredSecretUpgradeDelayedUntil = null;
         AuthenticationThrottlingIsEnabled = true;
         LogonThrottlingIsEnabled = true;
         LogonLockByClientAddressIsEnabled = false;
@@ -139,6 +149,36 @@ public class SecurityManagementOptions
     {
         ValidateCurrentPasswordOnPasswordChange = true;
         MissingCurrentPasswordAcceptedUntil = until;
+    }
+
+    /// <summary>
+    /// Keeps writing the previous formats of stored passwords, session tokens and API keys until
+    /// <paramref name="until"/>, then writes the current ones, so that a rolling update or a rollback before that time
+    /// leaves no value that the previous version cannot read. Both formats are always read. The time is read from
+    /// <see cref="TimeProvider"/>. Without this call the current formats are written immediately.
+    /// </summary>
+    /// <param name="until">The first time at which the current formats are written.</param>
+    public void DelayStoredSecretUpgradeUntil(DateTimeOffset until)
+    {
+        StoredSecretUpgradeDelayedUntil = until;
+    }
+
+    /// <summary>
+    /// Changes the rules that a new password must meet; the defaults are the rules of the Cauca password selection
+    /// field. Existing passwords are never checked.
+    /// </summary>
+    /// <param name="configure">Changes the rules.</param>
+    public void ConfigurePasswordRules(Action<PasswordRuleOptions> configure)
+    {
+        configure(PasswordRules);
+    }
+
+    /// <summary>
+    /// Accepts any new password.
+    /// </summary>
+    public void DisablePasswordRules()
+    {
+        PasswordRules.IsEnabled = false;
     }
 
     internal static bool MissingCurrentPasswordIsAccepted(DateTimeOffset now)
