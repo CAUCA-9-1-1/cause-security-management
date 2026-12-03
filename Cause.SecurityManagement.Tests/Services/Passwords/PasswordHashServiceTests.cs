@@ -132,6 +132,31 @@ public class PasswordHashServiceTests
     [TestCase("not base 64 at all !!")]
     [TestCase("AAAA")]
     [TestCase("c29tZXRoaW5nIHRoYXQgaXMgbm90IGEgaGFzaA==")]
+    [TestCase(null)]
+    public async Task VerifyAsync_WhenStoredHashIsNotAnAcceptableFormat_ShouldRunTheDummyVerifyThroughTheGate(string stored)
+    {
+        stored ??= BuildVersionThreeHash(PasswordHashService.MaximumAcceptedIterationCount + 1);
+        var service = CreateService();
+        var permits = Environment.ProcessorCount;
+        for (var index = 0; index < permits; index++)
+            await PasswordHashService.HashingGate.WaitAsync();
+        try
+        {
+            using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+            var act = () => service.VerifyAsync(stored, Password, source.Token);
+
+            await act.Should().ThrowAsync<OperationCanceledException>("a refused stored value must cost the same hash work as a wrong password");
+        }
+        finally
+        {
+            PasswordHashService.HashingGate.Release(permits);
+        }
+    }
+
+    [TestCase("not base 64 at all !!")]
+    [TestCase("AAAA")]
+    [TestCase("c29tZXRoaW5nIHRoYXQgaXMgbm90IGEgaGFzaA==")]
     public async Task VerifyAsync_WhenStoredHashIsGarbage_ShouldFail(string stored)
     {
         var result = await CreateService().VerifyAsync(stored, Password);
@@ -140,7 +165,7 @@ public class PasswordHashServiceTests
     }
 
     [Test]
-    public async Task VerifyAsync_WhenIterationCountIsAboveTheCap_ShouldFailWithoutComputing()
+    public async Task VerifyAsync_WhenIterationCountIsAboveTheCap_ShouldFailWithoutComputingTheStoredIterations()
     {
         var stored = BuildVersionThreeHash(PasswordHashService.MaximumAcceptedIterationCount + 1);
         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();

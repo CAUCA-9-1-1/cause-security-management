@@ -23,7 +23,7 @@ namespace Cause.SecurityManagement.Controllers.Management;
 /// </para>
 /// <para>
 /// A generated API key is returned once, by the response that creates it, with <c>Cache-Control: no-store</c>. It is
-/// stored hashed and cannot be read again. A new key and a deactivation also end the sessions of the system.
+/// stored in the format the library currently writes (hashed once the upgrade date has passed) and cannot be read again. A new key and a deactivation also end the sessions of the system; an access token already issued stays valid until it expires.
 /// </para>
 /// </remarks>
 /// <example>
@@ -41,8 +41,11 @@ public abstract class BaseExternalSystemManagementController(
     IValidator<ExternalSystemCreationDto> creationValidator)
     : Controller
 {
-    private const string CertificateSystemMessage = "A system that authenticates with a certificate has no API key.";
-    private const string InactiveSystemMessage = "An inactive system cannot receive a new API key.";
+    /// <summary>The translation key answered as the detail of the 409 for a certificate system.</summary>
+    public const string CertificateSystemKey = "externalSystems.key.certificateSystem";
+
+    /// <summary>The translation key answered as the detail of the 409 for an inactive system.</summary>
+    public const string InactiveSystemKey = "externalSystems.key.inactiveSystem";
 
     protected IExternalSystemManagementService ExternalSystemService = externalSystemService;
 
@@ -72,7 +75,7 @@ public abstract class BaseExternalSystemManagementController(
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
     [SwaggerOperation(
         Summary = "Creates a token external system",
-        Description = "Creates an active system that logs in with an API key, and generates its key: 32 random bytes encoded in base64url. The key is returned in this response only, with Cache-Control: no-store; it is stored hashed and cannot be read again. The name is required and at most 50 characters. Requires an authenticated caller the host allows to manage external systems.")]
+        Description = "Creates an active system that logs in with an API key, and generates its key: 32 random bytes encoded in base64url. The key is returned in this response only, with Cache-Control: no-store; it is stored in the format the library currently writes (hashed once the upgrade date has passed) and cannot be read again. The name is required and at most 50 characters. Requires an authenticated caller the host allows to manage external systems.")]
     public virtual async Task<ActionResult<ExternalSystemKeyDto>> CreateExternalSystemAsync([FromBody] ExternalSystemCreationDto? creation, CancellationToken cancellationToken)
     {
         creation ??= new ExternalSystemCreationDto();
@@ -99,10 +102,10 @@ public abstract class BaseExternalSystemManagementController(
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "No external system exists with the supplied identifier")]
-    [SwaggerResponse(StatusCodes.Status409Conflict, "The system authenticates with a certificate, or is inactive", typeof(ProblemDetails))]
+    [SwaggerResponse(StatusCodes.Status409Conflict, "The system authenticates with a certificate, or is inactive; the detail is a translation key", typeof(ProblemDetails))]
     [SwaggerOperation(
         Summary = "Generates a new API key for a token external system",
-        Description = "Replaces the API key of an active token system with a new random key and ends all of its sessions, so that the old key and the sessions it opened stop working. The new key is returned in this response only, with Cache-Control: no-store; it is stored hashed and cannot be read again. A certificate system has no key and an inactive system cannot receive one (409). Requires an authenticated caller the host allows to manage external systems.")]
+        Description = "Replaces the API key of an active token system with a new random key and ends all of its sessions, so that the old key and the sessions it opened stop working, except that an access token already issued stays valid until it expires (15 minutes by default). The new key is returned in this response only, with Cache-Control: no-store; it is stored in the format the library currently writes (hashed once the upgrade date has passed) and cannot be read again. A certificate system has no key and an inactive system cannot receive one (409). Requires an authenticated caller the host allows to manage external systems.")]
     public virtual async Task<ActionResult<ExternalSystemKeyDto>> GenerateExternalSystemKeyAsync(Guid externalSystemId, CancellationToken cancellationToken)
     {
         var result = await ExternalSystemService.GenerateNewKeyAsync(externalSystemId, cancellationToken);
@@ -112,9 +115,9 @@ public abstract class BaseExternalSystemManagementController(
                 DisableCaching();
                 return Ok(result.Key);
             case ExternalSystemKeyOutcome.CertificateSystem:
-                return Conflict(CreateConflict(CertificateSystemMessage));
+                return Conflict(CreateConflict(CertificateSystemKey));
             case ExternalSystemKeyOutcome.InactiveSystem:
-                return Conflict(CreateConflict(InactiveSystemMessage));
+                return Conflict(CreateConflict(InactiveSystemKey));
             default:
                 return NotFound();
         }
@@ -125,13 +128,13 @@ public abstract class BaseExternalSystemManagementController(
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    [SwaggerResponse(StatusCodes.Status204NoContent, "The system is inactive and its sessions have ended")]
+    [SwaggerResponse(StatusCodes.Status204NoContent, "The system is inactive and its sessions have ended; access tokens already issued stay valid until they expire")]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "No external system exists with the supplied identifier")]
     [SwaggerOperation(
         Summary = "Deactivates an external system",
-        Description = "Marks the system inactive, which refuses its logins and refreshes, and ends all of its sessions. The system is kept. Answers 204 as well when the system was already inactive. Requires an authenticated caller the host allows to manage external systems.")]
+        Description = "Marks the system inactive, which refuses its logins and refreshes, and ends all of its sessions; an access token already issued stays valid until it expires (15 minutes by default). The system is kept. Answers 204 as well when the system was already inactive. Requires an authenticated caller the host allows to manage external systems.")]
     public virtual async Task<ActionResult> DeactivateExternalSystemAsync(Guid externalSystemId, CancellationToken cancellationToken)
     {
         return await ExternalSystemService.DeactivateAsync(externalSystemId, cancellationToken) ? NoContent() : NotFound();
@@ -147,7 +150,6 @@ public abstract class BaseExternalSystemManagementController(
         return new ProblemDetails
         {
             Status = StatusCodes.Status409Conflict,
-            Title = "The request conflicts with the state of the external system.",
             Detail = detail,
         };
     }

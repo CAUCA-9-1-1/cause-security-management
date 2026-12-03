@@ -44,6 +44,13 @@ namespace Cause.SecurityManagement.Tests.Services.Management
         }
 
         [Test]
+        public void WithPaddedNames_ShouldValidateTheTrimmedLength()
+        {
+            validator.Validate(new ExternalSystemCreationDto { Name = "  " + new string('a', 50) + "  " }).IsValid.Should().BeTrue();
+            validator.Validate(new ExternalSystemCreationDto { Name = " " + new string('a', 51) }).IsValid.Should().BeFalse();
+        }
+
+        [Test]
         public void WithAFiftyOneCharacterName_ShouldBeInvalidOnName()
         {
             var result = validator.Validate(new ExternalSystemCreationDto { Name = new string('a', 51) });

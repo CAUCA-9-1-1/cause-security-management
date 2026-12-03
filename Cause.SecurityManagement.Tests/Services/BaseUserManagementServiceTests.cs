@@ -522,6 +522,22 @@ namespace Cause.SecurityManagement.Tests.Services
             result.Should().BeTrue();
         }
 
+        [Test]
+        public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldCheckThePasswordRulesAndStoreTheHash()
+        {
+            var rules = Substitute.For<IPasswordRuleValidator>();
+            rules.GetUnmetRules(Arg.Any<string>()).Returns(Array.Empty<PasswordRule>());
+            var service = CreateServiceWithRules(rules);
+            var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Valid-Passw0rd-1", IsActive = true, Groups = null, Permissions = null };
+
+            var result = await service.UpdateUserAsync(user);
+
+            result.Should().BeTrue();
+            rules.Received().GetUnmetRules("Valid-Passw0rd-1");
+            user.PasswordMustBeResetAfterLogin.Should().BeTrue();
+            (await passwordHashService.VerifyAsync(user.Password, "Valid-Passw0rd-1")).Should().NotBe(PasswordVerificationResult.Failed);
+        }
+
         private UserManagementService<TUser> CreateServiceWithRules(IPasswordRuleValidator rules)
         {
             return new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService, passwordHashService, rules);

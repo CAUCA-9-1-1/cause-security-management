@@ -61,7 +61,7 @@ namespace Cause.SecurityManagement.Core.Services
         /// <summary>
         /// Logs in the system whose API key is <paramref name="secretApiKey"/> and stores its new session. The row
         /// holds the hash of each token once <see cref="IStoredSecretFormatPolicy.WritesNewFormats"/> is <c>true</c>,
-        /// and a key stored as is is replaced by its hash in the same save. When refresh tokens can expire, the
+        /// and a key stored as is is replaced by its hash with a conditional update just before the session row is saved. When refresh tokens can expire, the
         /// system's expired rows are deleted first.
         /// </summary>
         /// <param name="secretApiKey">The API key received from the client.</param>
@@ -81,7 +81,7 @@ namespace Cause.SecurityManagement.Core.Services
                 return (null, null);
 
             await RemoveExpiredTokensWhenTheyCanExpireAsync(externalSystemFound.Id, cancellationToken);
-            ReplaceApiKeyStoredAsIsByItsHash(externalSystemFound, secretApiKey);
+            await ReplaceApiKeyStoredAsIsByItsHashAsync(externalSystemFound, secretApiKey, cancellationToken);
             var accessToken = generator.GenerateAccessToken(externalSystemFound.Id.ToString(), externalSystemFound.Name, SecurityRoles.ExternalSystem);
             var refreshToken = generator.GenerateRefreshToken();
             var storedToken = GenerateExternalSystemToken(ToStoredValue(accessToken), ToStoredValue(refreshToken), externalSystemFound);
@@ -112,11 +112,13 @@ namespace Cause.SecurityManagement.Core.Services
             }
         }
 
-        private void ReplaceApiKeyStoredAsIsByItsHash(ExternalSystem externalSystem, string presentedApiKey)
+        private async Task ReplaceApiKeyStoredAsIsByItsHashAsync(ExternalSystem externalSystem, string presentedApiKey, CancellationToken cancellationToken)
         {
             if (storedSecretFormatPolicy.WritesNewFormats && !StoredSecret.IsHashed(externalSystem.ApiKey))
             {
-                externalSystem.ApiKey = StoredSecret.Hash(presentedApiKey);
+                // Conditional on the key that was read: a key replaced by a management call in the meantime is not
+                // overwritten, and the login still succeeds.
+                await repository.UpdateApiKeyAsync(externalSystem.Id, externalSystem.ApiKey, StoredSecret.Hash(presentedApiKey), cancellationToken);
             }
         }
 

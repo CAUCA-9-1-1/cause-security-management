@@ -38,9 +38,9 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
         private readonly ILogger<ExternalSystemManagementService<TUser>> logger = logger ?? NullLogger<ExternalSystemManagementService<TUser>>.Instance;
 
-        public Task<List<ExternalSystemDto>> ListAsync(CancellationToken cancellationToken = default)
+        public async Task<List<ExternalSystemDto>> ListAsync(CancellationToken cancellationToken = default)
         {
-            return context.ExternalSystems.AsNoTracking()
+            var externalSystems = await context.ExternalSystems.AsNoTracking()
                 .OrderBy(externalSystem => externalSystem.Name)
                 .ThenBy(externalSystem => externalSystem.Id)
                 .Select(externalSystem => new ExternalSystemDto
@@ -52,6 +52,8 @@ namespace Cause.SecurityManagement.Core.Services.Management
                     IsActive = externalSystem.IsActive,
                 })
                 .ToListAsync(cancellationToken);
+            LogAction("listed the external systems", null);
+            return externalSystems;
         }
 
         public async Task<ExternalSystemKeyDto> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default)
@@ -69,7 +71,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
             context.ExternalSystems.Add(externalSystem);
             await context.SaveChangesAsync(cancellationToken);
 
-            logger.LogInformation("User {CallerId} created the token external system {ExternalSystemId}.", currentUserService.GetUserId(), externalSystem.Id);
+            LogAction("created a token external system", externalSystem.Id);
             return new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey };
         }
 
@@ -88,7 +90,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
             await context.SaveChangesAsync(cancellationToken);
             await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
 
-            logger.LogInformation("User {CallerId} generated a new API key for the external system {ExternalSystemId} and ended its sessions.", currentUserService.GetUserId(), externalSystem.Id);
+            LogAction("generated a new API key and ended the sessions", externalSystem.Id);
             return new ExternalSystemKeyResult(
                 ExternalSystemKeyOutcome.Generated,
                 new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey });
@@ -104,13 +106,23 @@ namespace Cause.SecurityManagement.Core.Services.Management
             await context.SaveChangesAsync(cancellationToken);
             await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
 
-            logger.LogInformation("User {CallerId} deactivated the external system {ExternalSystemId} and ended its sessions.", currentUserService.GetUserId(), externalSystem.Id);
+            LogAction("deactivated the external system and ended its sessions", externalSystem.Id);
             return true;
         }
 
         private static string GenerateApiKey()
         {
             return Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(KeySizeInBytes));
+        }
+
+        private void LogAction(string action, Guid? externalSystemId)
+        {
+            logger.LogInformation(
+                "User {CallerId} ({CallerName}) {Action}. External system: {ExternalSystemId}.",
+                currentUserService.GetUserId(),
+                currentUserService.GetAuthentifiedUserIdentifier(),
+                action,
+                externalSystemId);
         }
 
         private string ToStoredKey(string apiKey)

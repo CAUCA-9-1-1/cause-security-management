@@ -109,17 +109,18 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             result.Result.Should().BeOfType<NotFoundResult>();
             controller.Response.Headers.CacheControl.ToString().Should().BeEmpty();
         }
-
-        [TestCase(ExternalSystemKeyOutcome.CertificateSystem)]
-        [TestCase(ExternalSystemKeyOutcome.InactiveSystem)]
-        public async Task CertificateOrInactiveSystem_GenerateExternalSystemKey_ShouldReturnConflictWithProblemDetails(ExternalSystemKeyOutcome outcome)
+        [TestCase(ExternalSystemKeyOutcome.CertificateSystem, BaseExternalSystemManagementController.CertificateSystemKey)]
+        [TestCase(ExternalSystemKeyOutcome.InactiveSystem, BaseExternalSystemManagementController.InactiveSystemKey)]
+        public async Task CertificateOrInactiveSystem_GenerateExternalSystemKey_ShouldReturnConflictWithATranslationKey(ExternalSystemKeyOutcome outcome, string expectedKey)
         {
             service.GenerateNewKeyAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(new ExternalSystemKeyResult(outcome));
 
             var result = await controller.GenerateExternalSystemKeyAsync(Guid.NewGuid(), CancellationToken.None);
 
             var conflict = result.Result.Should().BeOfType<ConflictObjectResult>().Subject;
-            conflict.Value.Should().BeOfType<ProblemDetails>().Which.Status.Should().Be(StatusCodes.Status409Conflict);
+            var problem = conflict.Value.Should().BeOfType<ProblemDetails>().Subject;
+            problem.Status.Should().Be(StatusCodes.Status409Conflict);
+            problem.Detail.Should().Be(expectedKey);
             controller.Response.Headers.CacheControl.ToString().Should().BeEmpty();
         }
 

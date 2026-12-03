@@ -78,7 +78,7 @@ public class PasswordHashService : IPasswordHashService
             return await VerifyLegacyAsync(storedHash, providedPassword, cancellationToken);
 
         if (!HasAcceptableVersionThreeHeader(storedHash))
-            return PasswordVerificationResult.Failed;
+            return await FailAfterDummyVerifyAsync(providedPassword, cancellationToken);
 
         var result = await RunGatedAsync(() => hasher.VerifyHashedPassword(null, storedHash, providedPassword), cancellationToken);
         return result == PasswordVerificationResult.SuccessRehashNeeded && !policy.WritesNewFormats

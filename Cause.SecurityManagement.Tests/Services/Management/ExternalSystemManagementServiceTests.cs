@@ -44,6 +44,7 @@ namespace Cause.SecurityManagement.Tests.Services.Management
             callerId = Guid.NewGuid();
             currentUserService = Substitute.For<ICurrentUserService>();
             currentUserService.GetUserId().Returns(callerId);
+            currentUserService.GetAuthentifiedUserIdentifier().Returns("keycloak.admin");
             logger = new CapturingLogger<ExternalSystemManagementService<TestExternalSystemUser>>();
             service = new ExternalSystemManagementService<TestExternalSystemUser>(context, repository, formatPolicy, currentUserService, logger);
         }
@@ -229,11 +230,13 @@ namespace Cause.SecurityManagement.Tests.Services.Management
             var created = await service.CreateTokenSystemAsync("Billing");
             var regenerated = await service.GenerateNewKeyAsync(created.Id);
             await service.DeactivateAsync(created.Id);
+            await service.ListAsync();
 
-            logger.Informations.Should().HaveCount(3);
-            logger.Informations.Should().OnlyContain(message => message.Contains(callerId.ToString()) && message.Contains(created.Id.ToString()));
+            logger.Informations.Should().HaveCount(4);
+            logger.Informations.Should().OnlyContain(message => message.Contains(callerId.ToString()) && message.Contains("keycloak.admin"));
+            logger.Informations.Take(3).Should().OnlyContain(message => message.Contains(created.Id.ToString()));
             logger.Informations.Should().NotContain(message => message.Contains(created.ApiKey) || message.Contains(regenerated.Key.ApiKey)
-                || message.Contains(StoredSecret.Hash(created.ApiKey)) || message.Contains(StoredSecret.Hash(regenerated.Key.ApiKey)));
+                ||message.Contains(StoredSecret.Hash(created.ApiKey)) || message.Contains(StoredSecret.Hash(regenerated.Key.ApiKey)));
         }
 
         private async Task<ExternalSystem> AddSystemAsync(

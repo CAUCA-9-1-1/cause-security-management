@@ -1,7 +1,9 @@
 using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
+using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
@@ -76,6 +78,35 @@ public class ExternalSystemKeyStorageTests : IntegrationTestBase
 
         firstToken.Should().NotBeNull();
         secondToken.Should().NotBeNull();
+        ReadStoredSystem(system.Id).ApiKey.Should().Be(StoredSecret.Hash(builder.ApiKey));
+    }
+
+    [Test]
+    public async Task KeyReplacedAfterItWasRead_WhenTheLoginRewritesIt_TheNewKeyIsNotOverwritten()
+    {
+        var builder = NewSystem();
+        var system = builder.Build();
+        var repository = Resolve<IExternalSystemRepository>();
+        var keyReadByTheLogin = system.ApiKey;
+        var newKey = Resolve<IExternalSystemManagementService>();
+        var regenerated = await newKey.GenerateNewKeyAsync(system.Id);
+        Context.ChangeTracker.Clear();
+
+        var updated = await repository.UpdateApiKeyAsync(system.Id, keyReadByTheLogin, StoredSecret.Hash(builder.ApiKey));
+
+        updated.Should().BeFalse();
+        ReadStoredSystem(system.Id).ApiKey.Should().Be(StoredSecret.Hash(regenerated.Key!.ApiKey));
+    }
+
+    [Test]
+    public async Task KeyUnchangedSinceItWasRead_WhenTheLoginRewritesIt_TheHashIsWritten()
+    {
+        var builder = NewSystem();
+        var system = builder.Build();
+
+        var updated = await Resolve<IExternalSystemRepository>().UpdateApiKeyAsync(system.Id, builder.ApiKey, StoredSecret.Hash(builder.ApiKey));
+
+        updated.Should().BeTrue();
         ReadStoredSystem(system.Id).ApiKey.Should().Be(StoredSecret.Hash(builder.ApiKey));
     }
 

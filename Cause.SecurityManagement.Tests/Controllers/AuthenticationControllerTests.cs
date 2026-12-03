@@ -1,8 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
-using System.Security.Claims;
 using System.Text;
 using Cause.SecurityManagement.Core;
 using System.Text.Json;
@@ -62,6 +60,7 @@ public class AuthenticationControllerTests
                 {
                     RequestServices = new ServiceCollection()
                         .AddSingleton(passwordSetupTokenValidator)
+                        .AddSingleton(currentUserService)
                         .AddSingleton(new AuthenticationRequestThrottle())
                         .AddSingleton(TestPasswordRules.Create())
                         .BuildServiceProvider()
@@ -377,8 +376,7 @@ public class AuthenticationControllerTests
 
     private void SetCaller(Guid? callerId, string authorizationHeader)
     {
-        var claims = callerId == null ? Array.Empty<Claim>() : [new Claim(JwtRegisteredClaimNames.Sid, callerId.ToString())];
-        controller.ControllerContext.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
+        currentUserService.GetUserId().Returns(callerId ?? Guid.Empty);
         controller.ControllerContext.HttpContext.Request.Headers.Authorization = authorizationHeader;
     }
 

@@ -3,7 +3,6 @@ using Cause.SecurityManagement.Core.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
-using System.IdentityModel.Tokens.Jwt;
 using System.Text.Json;
 using System.Text;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
@@ -143,7 +142,9 @@ public abstract class BaseAuthenticationController(
     [ProducesResponseType(StatusCodes.Status200OK)]
     [SwaggerResponse(StatusCodes.Status200OK, "The new access token and refresh token")]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
-    [SwaggerOperation(Summary = "Refreshes the user's access token using a valid refresh token")]
+    [SwaggerOperation(
+        Summary = "Refreshes the user's access token using a valid refresh token",
+        Description = "The refresh token does not change. Answers 401 with the Token-Invalid header when the session is unknown or was ended, when the user is unknown or inactive, must reset the password, or no longer holds the permission required to log in, or when the session has a temporary role (password setup, recovery, multi-factor validation or user creation). Answers 401 with the Refresh-Token-Expired header when the session expired.")]
     public async Task<ActionResult> GetNewAccessTokenAsync([FromBody] TokenRefreshResult tokens)
     {
         try
@@ -263,13 +264,8 @@ public abstract class BaseAuthenticationController(
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller does not hold the RegularUser, UserLoginWithMultiFactor, UserPasswordSetup or UserRecovery role")]
     public async Task<ActionResult> Logout([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] LogoutRequest? request, CancellationToken cancellationToken = default)
     {
-        await tokenRefresher.EndSessionAsync(GetCallerId(), HttpContext.ReadBearerToken(), request?.RefreshToken, cancellationToken).ConfigureAwait(false);
+        var callerId = HttpContext.RequestServices.GetRequiredService<ICurrentUserService>().GetUserId();
+        await tokenRefresher.EndSessionAsync(callerId, HttpContext.ReadBearerToken(), request?.RefreshToken, cancellationToken).ConfigureAwait(false);
         return NoContent();
-    }
-
-    private Guid GetCallerId()
-    {
-        var sid = User.Claims.FirstOrDefault(claim => claim.Type == JwtRegisteredClaimNames.Sid)?.Value;
-        return Guid.TryParse(sid, out var callerId) ? callerId : Guid.Empty;
     }
 }

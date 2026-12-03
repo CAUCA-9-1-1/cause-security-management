@@ -91,6 +91,15 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ConfigureAwait(false);
         }
 
+        public async Task<bool> UpdateApiKeyAsync(Guid idExternalSystem, string currentStoredKey, string newStoredKey, CancellationToken cancellationToken = default)
+        {
+            var updatedRows = await context.ExternalSystems
+                .Where(externalSystem => externalSystem.Id == idExternalSystem && externalSystem.ApiKey == currentStoredKey)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(externalSystem => externalSystem.ApiKey, newStoredKey), cancellationToken)
+                .ConfigureAwait(false);
+            return updatedRows == 1;
+        }
+
         public async Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default)
         {
             await context.ExternalSystemTokens

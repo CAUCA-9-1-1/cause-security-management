@@ -44,6 +44,17 @@ namespace Cause.SecurityManagement.Core.Repositories
         /// <param name="idExternalSystem">The system.</param>
         /// <param name="cancellationToken">Cancels the operation.</param>
         Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Replaces the stored API key of a system, only when it still holds <paramref name="currentStoredKey"/>, so
+        /// that a key replaced in the meantime is never overwritten.
+        /// </summary>
+        /// <param name="idExternalSystem">The system.</param>
+        /// <param name="currentStoredKey">The stored key that was read.</param>
+        /// <param name="newStoredKey">The stored key to write.</param>
+        /// <param name="cancellationToken">Cancels the operation.</param>
+        /// <returns><c>false</c> when the stored key is no longer <paramref name="currentStoredKey"/>.</returns>
+        Task<bool> UpdateApiKeyAsync(Guid idExternalSystem, string currentStoredKey, string newStoredKey, CancellationToken cancellationToken = default);
         Task SaveChangesAsync(CancellationToken cancellationToken = default);
     }
 }

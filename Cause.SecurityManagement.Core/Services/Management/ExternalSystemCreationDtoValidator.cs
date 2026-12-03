@@ -9,7 +9,9 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
         public ExternalSystemCreationDtoValidator()
         {
-            RuleFor(system => system.Name).NotEmpty().MaximumLength(NameMaximumLength);
+            RuleFor(system => system.Name).NotEmpty()
+                .Must(name => name == null || name.Trim().Length <= NameMaximumLength)
+                .WithMessage("'{PropertyName}' must be " + NameMaximumLength + " characters or fewer.");
         }
     }
 }

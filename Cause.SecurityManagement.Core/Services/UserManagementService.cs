@@ -69,11 +69,18 @@ namespace Cause.SecurityManagement.Core.Services
             return true;
         }
 
-        public virtual async Task UpdatePasswordAsync(TUser user, bool userMustResetPasswordWhenPasswordIsChanged, CancellationToken cancellationToken = default)
+        public virtual Task UpdatePasswordAsync(TUser user, bool userMustResetPasswordWhenPasswordIsChanged, CancellationToken cancellationToken = default)
+        {
+            if (!string.IsNullOrWhiteSpace(user.Password))
+                passwordRuleValidator.EnsurePasswordMeetsRules(user.Password);
+
+            return WritePasswordAsync(user, userMustResetPasswordWhenPasswordIsChanged, cancellationToken);
+        }
+
+        private async Task WritePasswordAsync(TUser user, bool userMustResetPasswordWhenPasswordIsChanged, CancellationToken cancellationToken)
         {
             if (!string.IsNullOrWhiteSpace(user.Password))
             {
-                passwordRuleValidator.EnsurePasswordMeetsRules(user.Password);
                 if (userMustResetPasswordWhenPasswordIsChanged)
                 {
                     user.PasswordMustBeResetAfterLogin = true;

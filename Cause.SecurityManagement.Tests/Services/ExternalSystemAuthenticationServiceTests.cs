@@ -165,23 +165,34 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public async Task KeyStoredAsIs_WhenLoggingInWithAPolicyWritingNewFormats_ShouldReplaceTheKeyByItsHashBeforeTheSingleSave()
+        public async Task KeyStoredAsIs_WhenLoggingInWithAPolicyWritingNewFormats_ShouldReplaceItByItsHashConditionallyBeforeSavingTheSession()
         {
             formatPolicy.WritesNewFormats.Returns(true);
             var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
             repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
-            string keyWhenSaving = null;
-            repository.AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>())
-                .Returns(_ =>
-                {
-                    keyWhenSaving = someExternalSystem.ApiKey;
-                    return Task.CompletedTask;
-                });
 
             await service.LoginAsync("known-key");
 
-            keyWhenSaving.Should().Be(StoredSecret.Hash("known-key"));
-            await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
+            Received.InOrder(() =>
+            {
+                repository.UpdateApiKeyAsync(someExternalSystem.Id, "known-key", StoredSecret.Hash("known-key"), Arg.Any<CancellationToken>());
+                repository.AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
+            });
+            someExternalSystem.ApiKey.Should().Be("known-key");
+        }
+
+        [Test]
+        public async Task KeyReplacedInTheMeantime_WhenLoggingIn_ShouldStillLogIn()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            repository.UpdateApiKeyAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+
+            var (token, system) = await service.LoginAsync("known-key");
+
+            token.Should().NotBeNull();
+            system.Should().BeSameAs(someExternalSystem);
         }
 
         [Test]
@@ -195,6 +206,7 @@ namespace Cause.SecurityManagement.Tests.Services
             await service.LoginAsync("known-key");
 
             someExternalSystem.ApiKey.Should().Be(storedKey);
+            await repository.DidNotReceive().UpdateApiKeyAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         }
 
         [TestCase(true, 1)]

@@ -150,7 +150,7 @@ namespace Cause.SecurityManagement.Tests.Authentication.Antiforgery
         }
 
         [Test]
-        public async Task AsAnonymous_WhenRejected_ShouldLogWarningWithoutHeaderValues()
+        public async Task AsAnonymous_WhenRejected_ShouldLogInformationWithoutHeaderValues()
         {
             var logger = new FakeLogger();
             var context = GenerateBasicContext(logger: logger, userAgent: DesktopUserAgent);
@@ -159,7 +159,7 @@ namespace Cause.SecurityManagement.Tests.Authentication.Antiforgery
 
             await Execute(context);
 
-            logger.Entries.Should().ContainSingle(entry => entry.LogLevel == LogLevel.Warning);
+            logger.Entries.Should().ContainSingle(entry => entry.LogLevel == LogLevel.Information);
             logger.Entries.Single().Message.Should().NotContain("secret");
         }
 

@@ -31,7 +31,7 @@ public class AuthorizeOrAntiforgeryAttribute : BaseAntiforgery
 
         var logger = context.HttpContext.RequestServices.GetService<ILogger<AuthorizeOrAntiforgeryAttribute>>()
                      ?? NullLogger<AuthorizeOrAntiforgeryAttribute>.Instance;
-        logger.LogWarning(
+        logger.LogInformation(
             "Request to {Path} refused: no authenticated session and no valid antiforgery token.",
             context.HttpContext.Request.Path.ToString());
 
