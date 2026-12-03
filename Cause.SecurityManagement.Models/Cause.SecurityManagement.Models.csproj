@@ -4,7 +4,7 @@
 	  <IsPackable>true</IsPackable>
 	  <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <Configurations>Debug;Release;NuGet</Configurations>
-    <Version>11.1.0</Version>
+    <Version>11.1.1</Version>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 	  <RepositoryUrl>https://github.com/CAUCA-9-1-1/cause-security-management</RepositoryUrl>
 	  <PackageProjectUrl>https://github.com/CAUCA-9-1-1/cause-security-management</PackageProjectUrl>
@@ -14,6 +14,16 @@
     <Description>Base models for the Cause.SecurityManagement's library.</Description>
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageReleaseNotes>
+11.1.1 - Follow-up to 11.1.0 from the first upgrades. POST password (BaseUserManagementController) now
+slows a user down after 5 wrong current passwords, like Logon (429 with Retry-After). A current password
+that is sent is always checked: DisableCurrentPasswordValidationOnPasswordChange() now only accepts a
+missing one, and AllowMissingCurrentPasswordOnPasswordChangeUntil(date) accepts a missing one until a date.
+New public API so hosts can protect their own code and recovery flows with the library limits:
+AuthenticationRequestThrottle (recovery, resend and current-password methods), ValidationCodeAttemptLimiter
+(BeginAttempt, RecordSuccess, RecordNewCode), ThrottleDecision and HttpResponse.SetRetryAfter. README:
+expose Retry-After in CORS, ILogger of the subclass type, what 10.x user management subclasses exposed.
+All published packages must be upgraded together.
+
 11.1.0 - Breaking changes, all
 described in the README sections "Breaking changes": user and group management now asks the host
 through abstract hooks; password change requires the current password and ends other sessions;
