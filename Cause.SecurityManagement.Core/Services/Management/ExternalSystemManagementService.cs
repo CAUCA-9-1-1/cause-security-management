@@ -1,0 +1,121 @@
+using System;
+using System.Buffers.Text;
+using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Core.Services.Secrets;
+using Cause.SecurityManagement.Models;
+using Cause.SecurityManagement.Models.DataTransferObjects.Management;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Cause.SecurityManagement.Core.Services.Management
+{
+    /// <summary>
+    /// Lists, creates and deactivates external systems and replaces their API keys. The change is saved before the
+    /// sessions are deleted, so that no new session can start with a replaced key or on a deactivated system.
+    /// </summary>
+    /// <typeparam name="TUser">The user type of the security context.</typeparam>
+    /// <param name="context">The security context.</param>
+    /// <param name="repository">Ends the sessions of a system.</param>
+    /// <param name="storedSecretFormatPolicy">Tells whether new keys are stored hashed.</param>
+    /// <param name="currentUserService">Identifies the caller in the logs.</param>
+    /// <param name="logger">Logs every action; optional.</param>
+    public class ExternalSystemManagementService<TUser>(
+        ISecurityContext<TUser> context,
+        IExternalSystemRepository repository,
+        IStoredSecretFormatPolicy storedSecretFormatPolicy,
+        ICurrentUserService currentUserService,
+        ILogger<ExternalSystemManagementService<TUser>> logger = null)
+        : IExternalSystemManagementService
+        where TUser : User, new()
+    {
+        private const int KeySizeInBytes = 32;
+
+        private readonly ILogger<ExternalSystemManagementService<TUser>> logger = logger ?? NullLogger<ExternalSystemManagementService<TUser>>.Instance;
+
+        public Task<List<ExternalSystemDto>> ListAsync(CancellationToken cancellationToken = default)
+        {
+            return context.ExternalSystems.AsNoTracking()
+                .OrderBy(externalSystem => externalSystem.Name)
+                .ThenBy(externalSystem => externalSystem.Id)
+                .Select(externalSystem => new ExternalSystemDto
+                {
+                    Id = externalSystem.Id,
+                    Name = externalSystem.Name,
+                    AuthenticationType = externalSystem.AuthenticationType,
+                    CertificateSubjectDn = externalSystem.CertificateSubjectDn,
+                    IsActive = externalSystem.IsActive,
+                })
+                .ToListAsync(cancellationToken);
+        }
+
+        public async Task<ExternalSystemKeyDto> CreateTokenSystemAsync(string name, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+            var apiKey = GenerateApiKey();
+            var externalSystem = new ExternalSystem
+            {
+                Name = name.Trim(),
+                AuthenticationType = ExternalSystemAuthenticationType.Token,
+                IsActive = true,
+                ApiKey = ToStoredKey(apiKey),
+            };
+            context.ExternalSystems.Add(externalSystem);
+            await context.SaveChangesAsync(cancellationToken);
+
+            logger.LogInformation("User {CallerId} created the token external system {ExternalSystemId}.", currentUserService.GetUserId(), externalSystem.Id);
+            return new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey };
+        }
+
+        public async Task<ExternalSystemKeyResult> GenerateNewKeyAsync(Guid externalSystemId, CancellationToken cancellationToken = default)
+        {
+            var externalSystem = await context.ExternalSystems.FirstOrDefaultAsync(candidate => candidate.Id == externalSystemId, cancellationToken);
+            if (externalSystem == null)
+                return new ExternalSystemKeyResult(ExternalSystemKeyOutcome.NotFound);
+            if (externalSystem.AuthenticationType != ExternalSystemAuthenticationType.Token)
+                return new ExternalSystemKeyResult(ExternalSystemKeyOutcome.CertificateSystem);
+            if (!externalSystem.IsActive)
+                return new ExternalSystemKeyResult(ExternalSystemKeyOutcome.InactiveSystem);
+
+            var apiKey = GenerateApiKey();
+            externalSystem.ApiKey = ToStoredKey(apiKey);
+            await context.SaveChangesAsync(cancellationToken);
+            await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
+
+            logger.LogInformation("User {CallerId} generated a new API key for the external system {ExternalSystemId} and ended its sessions.", currentUserService.GetUserId(), externalSystem.Id);
+            return new ExternalSystemKeyResult(
+                ExternalSystemKeyOutcome.Generated,
+                new ExternalSystemKeyDto { Id = externalSystem.Id, Name = externalSystem.Name, ApiKey = apiKey });
+        }
+
+        public async Task<bool> DeactivateAsync(Guid externalSystemId, CancellationToken cancellationToken = default)
+        {
+            var externalSystem = await context.ExternalSystems.FirstOrDefaultAsync(candidate => candidate.Id == externalSystemId, cancellationToken);
+            if (externalSystem == null)
+                return false;
+
+            externalSystem.IsActive = false;
+            await context.SaveChangesAsync(cancellationToken);
+            await repository.RemoveAllTokensAsync(externalSystem.Id, cancellationToken);
+
+            logger.LogInformation("User {CallerId} deactivated the external system {ExternalSystemId} and ended its sessions.", currentUserService.GetUserId(), externalSystem.Id);
+            return true;
+        }
+
+        private static string GenerateApiKey()
+        {
+            return Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(KeySizeInBytes));
+        }
+
+        private string ToStoredKey(string apiKey)
+        {
+            return storedSecretFormatPolicy.WritesNewFormats ? StoredSecret.Hash(apiKey) : apiKey;
+        }
+    }
+}

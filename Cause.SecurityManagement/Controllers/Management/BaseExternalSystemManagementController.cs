@@ -1,0 +1,154 @@
+using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Models.DataTransferObjects.Management;
+using FluentValidation;
+using Microsoft.AspNetCore.Mvc;
+using Swashbuckle.AspNetCore.Annotations;
+
+namespace Cause.SecurityManagement.Controllers.Management;
+
+/// <summary>
+/// Abstract, fully asynchronous REST surface to manage external systems: list them, create a token system, generate
+/// a new API key for a token system and deactivate a system. Subclass it in the host application to activate the
+/// endpoints. Every action accepts the request's <see cref="CancellationToken"/> and threads it down to the database.
+/// </summary>
+/// <remarks>
+/// The route declared here is unprefixed. A host reaching its management endpoints under a prefix re-declares
+/// <c>[Route("api/[Controller]")]</c> on the subclass, which overrides this one.
+///
+/// <para>
+/// Subclassing this controller with no permission attribute exposes it to every authenticated caller: the project's
+/// default authorization convention only requires an authenticated principal, it does not gate individual endpoints.
+/// The host chooses who may manage external systems declaratively, with <c>[UserWithPermission]</c> or
+/// <c>[AdministratorOrUserWithPermission]</c> on the subclass.
+/// </para>
+/// <para>
+/// A generated API key is returned once, by the response that creates it, with <c>Cache-Control: no-store</c>. It is
+/// stored hashed and cannot be read again. A new key and a deactivation also end the sessions of the system.
+/// </para>
+/// </remarks>
+/// <example>
+/// <code>
+/// [UserWithPermission(Permissions.CanManageExternalSystems)]
+/// public class ExternalSystemManagementController(
+///     IExternalSystemManagementService service,
+///     IValidator&lt;ExternalSystemCreationDto&gt; validator)
+///     : BaseExternalSystemManagementController(service, validator);
+/// </code>
+/// </example>
+[Route("ExternalSystemManagement")]
+public abstract class BaseExternalSystemManagementController(
+    IExternalSystemManagementService externalSystemService,
+    IValidator<ExternalSystemCreationDto> creationValidator)
+    : Controller
+{
+    private const string CertificateSystemMessage = "A system that authenticates with a certificate has no API key.";
+    private const string InactiveSystemMessage = "An inactive system cannot receive a new API key.";
+
+    protected IExternalSystemManagementService ExternalSystemService = externalSystemService;
+
+    [HttpGet]
+    [ProducesResponseType<List<ExternalSystemDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [SwaggerResponse(StatusCodes.Status200OK, "The external systems, with no API key", typeof(List<ExternalSystemDto>))]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
+    [SwaggerOperation(
+        Summary = "Lists the external systems",
+        Description = "Returns every external system, active or not, ordered by name, with its authentication type and certificate subject. The API key of a system is never returned. Requires an authenticated caller the host allows to manage external systems.")]
+    public virtual async Task<ActionResult<List<ExternalSystemDto>>> GetExternalSystemsAsync(CancellationToken cancellationToken)
+    {
+        return Ok(await ExternalSystemService.ListAsync(cancellationToken));
+    }
+
+    [HttpPost]
+    [ProducesResponseType<ExternalSystemKeyDto>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [SwaggerResponse(StatusCodes.Status201Created, "The new system and its API key, which is shown only in this response", typeof(ExternalSystemKeyDto))]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "The name is missing or longer than 50 characters", typeof(ValidationProblemDetails))]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
+    [SwaggerOperation(
+        Summary = "Creates a token external system",
+        Description = "Creates an active system that logs in with an API key, and generates its key: 32 random bytes encoded in base64url. The key is returned in this response only, with Cache-Control: no-store; it is stored hashed and cannot be read again. The name is required and at most 50 characters. Requires an authenticated caller the host allows to manage external systems.")]
+    public virtual async Task<ActionResult<ExternalSystemKeyDto>> CreateExternalSystemAsync([FromBody] ExternalSystemCreationDto? creation, CancellationToken cancellationToken)
+    {
+        creation ??= new ExternalSystemCreationDto();
+        var validation = await creationValidator.ValidateAsync(creation, cancellationToken);
+        if (!validation.IsValid)
+        {
+            foreach (var error in validation.Errors)
+                ModelState.AddModelError(error.PropertyName, error.ErrorMessage);
+            return ValidationProblem(ModelState);
+        }
+
+        var key = await ExternalSystemService.CreateTokenSystemAsync(creation.Name, cancellationToken);
+        DisableCaching();
+        return StatusCode(StatusCodes.Status201Created, key);
+    }
+
+    [HttpPost("{externalSystemId:guid}/key")]
+    [ProducesResponseType<ExternalSystemKeyDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    [SwaggerResponse(StatusCodes.Status200OK, "The new API key, which is shown only in this response", typeof(ExternalSystemKeyDto))]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
+    [SwaggerResponse(StatusCodes.Status404NotFound, "No external system exists with the supplied identifier")]
+    [SwaggerResponse(StatusCodes.Status409Conflict, "The system authenticates with a certificate, or is inactive", typeof(ProblemDetails))]
+    [SwaggerOperation(
+        Summary = "Generates a new API key for a token external system",
+        Description = "Replaces the API key of an active token system with a new random key and ends all of its sessions, so that the old key and the sessions it opened stop working. The new key is returned in this response only, with Cache-Control: no-store; it is stored hashed and cannot be read again. A certificate system has no key and an inactive system cannot receive one (409). Requires an authenticated caller the host allows to manage external systems.")]
+    public virtual async Task<ActionResult<ExternalSystemKeyDto>> GenerateExternalSystemKeyAsync(Guid externalSystemId, CancellationToken cancellationToken)
+    {
+        var result = await ExternalSystemService.GenerateNewKeyAsync(externalSystemId, cancellationToken);
+        switch (result.Outcome)
+        {
+            case ExternalSystemKeyOutcome.Generated:
+                DisableCaching();
+                return Ok(result.Key);
+            case ExternalSystemKeyOutcome.CertificateSystem:
+                return Conflict(CreateConflict(CertificateSystemMessage));
+            case ExternalSystemKeyOutcome.InactiveSystem:
+                return Conflict(CreateConflict(InactiveSystemMessage));
+            default:
+                return NotFound();
+        }
+    }
+
+    [HttpDelete("{externalSystemId:guid}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [SwaggerResponse(StatusCodes.Status204NoContent, "The system is inactive and its sessions have ended")]
+    [SwaggerResponse(StatusCodes.Status401Unauthorized, "The caller is not authenticated")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not manage external systems")]
+    [SwaggerResponse(StatusCodes.Status404NotFound, "No external system exists with the supplied identifier")]
+    [SwaggerOperation(
+        Summary = "Deactivates an external system",
+        Description = "Marks the system inactive, which refuses its logins and refreshes, and ends all of its sessions. The system is kept. Answers 204 as well when the system was already inactive. Requires an authenticated caller the host allows to manage external systems.")]
+    public virtual async Task<ActionResult> DeactivateExternalSystemAsync(Guid externalSystemId, CancellationToken cancellationToken)
+    {
+        return await ExternalSystemService.DeactivateAsync(externalSystemId, cancellationToken) ? NoContent() : NotFound();
+    }
+
+    private void DisableCaching()
+    {
+        Response.Headers.CacheControl = "no-store";
+    }
+
+    private static ProblemDetails CreateConflict(string detail)
+    {
+        return new ProblemDetails
+        {
+            Status = StatusCodes.Status409Conflict,
+            Title = "The request conflicts with the state of the external system.",
+            Detail = detail,
+        };
+    }
+}

@@ -9,6 +9,8 @@ public sealed class CapturingLogger<T> : ILogger<T>
 {
     private readonly List<(LogLevel Level, string Message)> entries = [];
 
+    public IReadOnlyList<string> Informations => MessagesAt(LogLevel.Information);
+
     public IReadOnlyList<string> Warnings => MessagesAt(LogLevel.Warning);
 
     public IReadOnlyList<string> Errors => MessagesAt(LogLevel.Error);

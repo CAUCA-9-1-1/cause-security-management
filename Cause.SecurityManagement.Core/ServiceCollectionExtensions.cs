@@ -63,11 +63,13 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ITokenReader, TokenReader>();
         services.AddScoped<IExternalSystemAuthenticationService, ExternalSystemAuthenticationService>();
         services.AddScoped<IGroupManagementApiService, GroupManagementApiService<TUser>>();
+        services.TryAddScoped<IExternalSystemManagementService, ExternalSystemManagementService<TUser>>();
         services.AddScoped<IUserSearchService, UserSearchService<TUser>>();
         services.AddScoped<IPermissionCatalogService, PermissionCatalogService<TUser>>();
         services.AddScoped<IUserPermissionDetailReader, UserPermissionDetailReader<TUser>>();
         services.AddScoped<IUserNameAvailabilityReader, UserNameAvailabilityReader<TUser>>();
         services.AddScoped<IValidator<GroupDto>, GroupDtoValidator>();
+        services.TryAddScoped<IValidator<ExternalSystemCreationDto>, ExternalSystemCreationDtoValidator>();
         services.AddScoped<IAdministratorUserGenerator, AdministratorUserGenerator<TUser>>();
         services.AddScoped<IUserPermissionRepository, UserPermissionRepository<TUser>>();
         services.AddScoped<IUserRepository<TUser>>(provider => new UserRepository<TUser>(provider.GetRequiredService<IScopedDbContextProvider<TUser>>()));
