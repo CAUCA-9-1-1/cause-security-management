@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Threading.Tasks;
+using System.Threading;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication;
@@ -24,6 +25,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Tests.Authentication.Certificate;
@@ -191,7 +193,7 @@ public class CertificateAuthenticationHandlerTests
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         HandlerEntries().Should().NotContain(entry => entry.Message == FormerAuthenticationFailedMessage);
-        repository.Received(1).GetByCertificateSubject(Arg.Any<string>());
+        await repository.Received(1).GetByCertificateSubjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     private List<CapturedLogEntry> HandlerEntries() =>
@@ -290,12 +292,12 @@ public class CertificateAuthenticationHandlerTests
         capturingLoggerProvider = new CapturingLoggerProvider();
         if (repositoryThrowsDuplicateCertificateSubjectException)
         {
-            repository.GetByCertificateSubject(Arg.Any<string>())
-                .Returns(_ => throw new DuplicateCertificateSubjectException(CertificateSubject));
+            repository.GetByCertificateSubjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(new DuplicateCertificateSubjectException(CertificateSubject));
         }
         else
         {
-            repository.GetByCertificateSubject(Arg.Is(CertificateSubject)).Returns(externalSystem);
+            repository.GetByCertificateSubjectAsync(Arg.Is(CertificateSubject), Arg.Any<CancellationToken>()).Returns(externalSystem);
         }
 
         var builder = new HostBuilder()

@@ -1,7 +1,9 @@
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Cause.SecurityManagement.Core.Services;
 
@@ -13,12 +15,12 @@ public class AdministratorUserGenerator<TUser>(
 {
     private readonly SecurityConfiguration configuration = options.Value;
 
-    public void EnsureAdminIsCreated()
+    public async Task EnsureAdminIsCreatedAsync(CancellationToken cancellationToken = default)
     {
-        if (!context.Users.Any(user => user.UserName == "admin"))
+        if (!await context.Users.AnyAsync(user => user.UserName == "admin", cancellationToken).ConfigureAwait(false))
         {
             context.Add(GenerateAdminUser());
-            context.SaveChanges();
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 

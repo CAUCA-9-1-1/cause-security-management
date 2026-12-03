@@ -3,6 +3,7 @@ using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using System.Threading;
 using System.Threading.Tasks;
 using System;
 
@@ -21,18 +22,18 @@ public abstract class BaseEntityTokenRefresher<TEntity, TEntityToken>(
 {
     private readonly string tokenIssuer = configuration.Value.Issuer;
 
-    public async Task<string> GetNewAccessTokenAsync(string token, string refreshToken)
+    public async Task<string> GetNewAccessTokenAsync(string token, string refreshToken, CancellationToken cancellationToken = default)
     {
         ThrowExceptionWhenTokenHasNoValue(token, refreshToken);
 
         var entityId = GetIdFromExpiredToken(token);
-        var entityToken = tokenRepository.GetToken(entityId, refreshToken);
-        var entity = entityRepository.GetEntityById(entityId);
+        var entityToken = await tokenRepository.GetTokenAsync(entityId, refreshToken, cancellationToken);
+        var entity = await entityRepository.GetEntityByIdAsync(entityId, cancellationToken);
 
         ThrowExceptionWhenWeCantGenerateNewToken(token, refreshToken, entityId, entity, entityToken);
         await SetEntityTokenDeviceIdWhenNotSetAsync(entityToken, entityId);
 
-        return await GenerateNewAccessToken(entity, entityToken);
+        return await GenerateNewAccessTokenAsync(entity, entityToken, cancellationToken);
     }
 
     private void ThrowExceptionWhenWeCantGenerateNewToken(string token, string refreshToken, Guid userId, TEntity entity, TEntityToken entityToken)
@@ -45,13 +46,13 @@ public abstract class BaseEntityTokenRefresher<TEntity, TEntityToken>(
 
     protected virtual bool CanRefreshToken(TEntity entity) => true;
 
-    private async Task<string> GenerateNewAccessToken(TEntity entity, TEntityToken entityToken)
+    private async Task<string> GenerateNewAccessTokenAsync(TEntity entity, TEntityToken entityToken, CancellationToken cancellationToken)
     {
         var newAccessToken = generator.GenerateAccessToken(entity.Id.ToString(), entity.UserName, SecurityRoles.User, AdditionalClaimsGenerator.GetCustomClaims(entityToken.SpecificDeviceId));
         // ReSharper disable once PossibleNullReferenceException
         entityToken.AccessToken = newAccessToken;
         SetIssuerWhenNotAlreadySet(entityToken);
-        await tokenRepository.SaveChangesAsync();
+        await tokenRepository.SaveChangesAsync(cancellationToken);
         return newAccessToken;
     }
 

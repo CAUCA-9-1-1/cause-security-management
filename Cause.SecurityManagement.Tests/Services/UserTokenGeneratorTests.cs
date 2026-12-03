@@ -2,6 +2,7 @@
 using Cause.SecurityManagement.Core;
 
 using System.Threading.Tasks;
+using System.Threading;
 
 using Cause.SecurityManagement.Models;
 
@@ -47,10 +48,10 @@ public class UserTokenGeneratorTestsWithoutDeviceManagement : BaseUserTokenGener
         result.AccessToken.Should().Be(ExpectedAccessToken);
         result.RefreshToken.Should().BeEmpty();
         result.Role.Should().Be(role);
-        Repository.Received(1).AddToken(Arg.Is(result));
+        await Repository.Received(1).AddTokenAsync(Arg.Is(result), Arg.Any<CancellationToken>());
         TokenGenerator.Received(1).GenerateRefreshTokenExpirationDate();
         TokenGenerator.Received(1).GenerateAccessToken(Arg.Is(SomeUser.Id.ToString()), Arg.Is(SomeUser.UserName), Arg.Is(role));
-        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer));
+        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -66,10 +67,10 @@ public class UserTokenGeneratorTestsWithoutDeviceManagement : BaseUserTokenGener
         result.AccessToken.Should().Be(ExpectedAccessToken);
         result.RefreshToken.Should().Be(ExpectedRefreshToken);
         result.Role.Should().Be(SecurityRoles.User);
-        Repository.Received(1).AddToken(Arg.Is(result));
+        await Repository.Received(1).AddTokenAsync(Arg.Is(result), Arg.Any<CancellationToken>());
         TokenGenerator.Received(1).GenerateRefreshTokenExpirationDate();
         TokenGenerator.Received(1).GenerateAccessToken(Arg.Is(SomeUser.Id.ToString()), Arg.Is(SomeUser.UserName), Arg.Is(SecurityRoles.User));
-        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer));
+        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer), Arg.Any<CancellationToken>());
     }
 }
 
@@ -103,10 +104,10 @@ public class UserTokenGeneratorTestsWithDeviceManagement : BaseUserTokenGenerato
         result.AccessToken.Should().Be(ExpectedAccessToken);
         result.RefreshToken.Should().BeEmpty();
         result.Role.Should().Be(role);
-        Repository.Received(1).AddToken(Arg.Is(result));
+        await Repository.Received(1).AddTokenAsync(Arg.Is(result), Arg.Any<CancellationToken>());
         await deviceManager.DidNotReceive().CreateNewDeviceAsync(Arg.Any<Guid>());
         TokenGenerator.Received(1).GenerateRefreshTokenExpirationDate();
-        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer));
+        await Repository.DidNotReceive().RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -124,10 +125,10 @@ public class UserTokenGeneratorTestsWithDeviceManagement : BaseUserTokenGenerato
         result.AccessToken.Should().Be(ExpectedAccessToken);
         result.RefreshToken.Should().Be(ExpectedRefreshToken);
         result.Role.Should().Be(SecurityRoles.User);
-        Repository.Received(1).AddToken(Arg.Is(result));
+        await Repository.Received(1).AddTokenAsync(Arg.Is(result), Arg.Any<CancellationToken>());
         await deviceManager.Received(1).CreateNewDeviceAsync(Arg.Is(SomeUser.Id));
         TokenGenerator.Received(1).GenerateRefreshTokenExpirationDate();
-        await Repository.Received(1).RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer));
+        await Repository.Received(1).RemoveExistingTokenAsync(Arg.Is(SomeUser.Id), Arg.Is(Configuration.Issuer), Arg.Any<CancellationToken>());
     }
 }
 

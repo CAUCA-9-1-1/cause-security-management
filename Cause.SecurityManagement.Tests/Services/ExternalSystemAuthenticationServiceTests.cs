@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using System.Threading;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Core;
 
@@ -37,54 +38,54 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public void SomeUnknownApi_WhenLoggingIn_ShouldNotBeSuccessful()
+        public async Task SomeUnknownApi_WhenLoggingIn_ShouldNotBeSuccessful()
         {
             var someUnknownApikey = "asdlkfj";
-            repository.GetByApiKey(Arg.Is(someUnknownApikey)).Returns((ExternalSystem)null);
+            repository.GetByApiKeyAsync(Arg.Is(someUnknownApikey), Arg.Any<CancellationToken>()).Returns((ExternalSystem)null);
 
-            var (token, system) = service.Login(someUnknownApikey);
+            var (token, system) = await service.LoginAsync(someUnknownApikey);
 
             token.Should().BeNull();
             system.Should().BeNull();
-            repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
+            await repository.DidNotReceive().AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void SomeRecognizedApi_WhenLoggingIn_ShouldReturnCredentials()
+        public async Task SomeRecognizedApi_WhenLoggingIn_ShouldReturnCredentials()
         {
             var someRefreshToken = "asdfa";
             var someAccessToken = "lkjlkj";
             var someKnownApikey = "asdlkfj";
             var someExternalSystem = new ExternalSystem { Name = "asdf", AuthenticationType = ExternalSystemAuthenticationType.Token };
-            repository.GetByApiKey(Arg.Is(someKnownApikey)).Returns(someExternalSystem);
+            repository.GetByApiKeyAsync(Arg.Is(someKnownApikey), Arg.Any<CancellationToken>()).Returns(someExternalSystem);
             generator.GenerateAccessToken(Arg.Is(someExternalSystem.Id.ToString()), Arg.Is(someExternalSystem.Name), Arg.Is(SecurityRoles.ExternalSystem)).Returns(someAccessToken);
             generator.GenerateRefreshToken().Returns(someRefreshToken);
 
-            var (token, system) = service.Login(someKnownApikey);
+            var (token, system) = await service.LoginAsync(someKnownApikey);
 
             token.Should().NotBeNull();
             token.AccessToken.Should().Be(someAccessToken);
             token.RefreshToken.Should().Be(someRefreshToken);
             token.IdExternalSystem.Should().Be(someExternalSystem.Id);
             system.Should().Be(someExternalSystem);
-            repository.Received(1).AddToken(Arg.Is<ExternalSystemToken>(systemToken => systemToken.IdExternalSystem == someExternalSystem.Id && systemToken.AccessToken == someAccessToken && systemToken.RefreshToken == someRefreshToken));
+            await repository.Received(1).AddTokenAsync(Arg.Is<ExternalSystemToken>(systemToken => systemToken.IdExternalSystem == someExternalSystem.Id && systemToken.AccessToken == someAccessToken && systemToken.RefreshToken == someRefreshToken), Arg.Any<CancellationToken>());
         }
 
         [TestCase(null)]
         [TestCase("")]
         [TestCase("   ")]
-        public void BlankApiKey_WhenLoggingIn_ShouldNotBeSuccessfulWithoutQueryingTheRepository(string blankApiKey)
+        public async Task BlankApiKey_WhenLoggingIn_ShouldNotBeSuccessfulWithoutQueryingTheRepository(string blankApiKey)
         {
-            var (token, system) = service.Login(blankApiKey);
+            var (token, system) = await service.LoginAsync(blankApiKey);
 
             token.Should().BeNull();
             system.Should().BeNull();
-            repository.DidNotReceive().GetByApiKey(Arg.Any<string>());
-            repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
+            await repository.DidNotReceive().GetByApiKeyAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+            await repository.DidNotReceive().AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldRethrowAndLogAnErrorNamingTheSystemIdsWithoutTheKey()
+        public async Task SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldRethrowAndLogAnErrorNamingTheSystemIdsWithoutTheKey()
         {
             var sharedApiKey = "shared-api-key-that-must-stay-private";
             var firstSystemId = Guid.NewGuid();
@@ -92,12 +93,12 @@ namespace Cause.SecurityManagement.Tests.Services
             var duplicate = new DuplicateApiKeyException([firstSystemId, secondSystemId]);
             var logger = new CapturingLogger<ExternalSystemAuthenticationService>();
             var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, logger);
-            repository.GetByApiKey(sharedApiKey).Throws(duplicate);
+            repository.GetByApiKeyAsync(sharedApiKey, Arg.Any<CancellationToken>()).ThrowsAsync(duplicate);
 
-            var act = () => serviceWithLogger.Login(sharedApiKey);
+            var act = () => serviceWithLogger.LoginAsync(sharedApiKey);
 
-            act.Should().Throw<DuplicateApiKeyException>().Which.Should().BeSameAs(duplicate);
-            repository.DidNotReceive().AddToken(Arg.Any<ExternalSystemToken>());
+            (await act.Should().ThrowAsync<DuplicateApiKeyException>()).Which.Should().BeSameAs(duplicate);
+            await repository.DidNotReceive().AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
             logger.Errors.Should().ContainSingle().Which.Exception.Should().BeSameAs(duplicate);
             logger.Errors[0].Message.Should().Contain(firstSystemId.ToString()).And.Contain(secondSystemId.ToString());
             logger.Errors[0].Message.Should().NotContain(sharedApiKey);
@@ -110,13 +111,13 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             var systemId = Guid.NewGuid();
             reader.GetSidFromExpiredToken("access").Returns(systemId.ToString());
-            repository.GetCurrentToken(systemId, "refresh").Returns(new ExternalSystemToken { RefreshToken = "refresh", IdExternalSystem = systemId });
-            repository.GetById(systemId).Returns((ExternalSystem)null);
+            repository.GetCurrentTokenAsync(systemId, "refresh", Arg.Any<CancellationToken>()).Returns(new ExternalSystemToken { RefreshToken = "refresh", IdExternalSystem = systemId });
+            repository.GetByIdAsync(systemId, Arg.Any<CancellationToken>()).Returns((ExternalSystem)null);
 
             var act = () => service.RefreshAccessTokenAsync("access", "refresh");
 
             (await act.Should().ThrowAsync<InvalidTokenUserException>()).Which.UserId.Should().Be(systemId.ToString());
-            await repository.DidNotReceive().SaveChangesAsync();
+            await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         private sealed class CapturingLogger<T> : ILogger<T>

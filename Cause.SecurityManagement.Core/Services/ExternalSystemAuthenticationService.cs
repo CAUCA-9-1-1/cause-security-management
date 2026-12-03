@@ -1,6 +1,7 @@
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Core.Repositories;
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Microsoft.Extensions.Logging;
@@ -17,11 +18,11 @@ namespace Cause.SecurityManagement.Core.Services
     {
         private readonly ILogger<ExternalSystemAuthenticationService> logger = logger ?? NullLogger<ExternalSystemAuthenticationService>.Instance;
 
-        public async Task<string> RefreshAccessTokenAsync(string token, string refreshToken)
+        public async Task<string> RefreshAccessTokenAsync(string token, string refreshToken, CancellationToken cancellationToken = default)
         {
             var externalSystemId = GetIdFromExpiredToken(token);
-            var externalSystemToken = repository.GetCurrentToken(externalSystemId, refreshToken);
-            var externalSystem = repository.GetById(externalSystemId);
+            var externalSystemToken = await repository.GetCurrentTokenAsync(externalSystemId, refreshToken, cancellationToken);
+            var externalSystem = await repository.GetByIdAsync(externalSystemId, cancellationToken);
 
             tokenReader.ThrowExceptionWhenTokenIsNotValid(refreshToken, externalSystemToken);
             if (externalSystem == null)
@@ -29,34 +30,34 @@ namespace Cause.SecurityManagement.Core.Services
 
             var newAccessToken = generator.GenerateAccessToken(externalSystem.Id.ToString(), externalSystem.Name, SecurityRoles.ExternalSystem);
             externalSystemToken.AccessToken = newAccessToken;
-            await repository.SaveChangesAsync();
+            await repository.SaveChangesAsync(cancellationToken);
 
             return newAccessToken;
         }
 
-        public (ExternalSystemToken token, ExternalSystem system) Login(string secretApiKey)
+        public async Task<(ExternalSystemToken token, ExternalSystem system)> LoginAsync(string secretApiKey, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(secretApiKey))
                 return (null, null);
 
-            var externalSystemFound = FindByApiKey(secretApiKey);
+            var externalSystemFound = await FindByApiKeyAsync(secretApiKey, cancellationToken);
             if (externalSystemFound != null)
             {
                 var accessToken = generator.GenerateAccessToken(externalSystemFound.Id.ToString(), externalSystemFound.Name, SecurityRoles.ExternalSystem);
                 var refreshToken = generator.GenerateRefreshToken();
                 var token = GenerateExternalSystemToken(accessToken, refreshToken, externalSystemFound);
-                repository.AddToken(token);
+                await repository.AddTokenAsync(token, cancellationToken);
                 return (token, externalSystemFound);
             }
 
             return (null, null);
         }
 
-        private ExternalSystem FindByApiKey(string secretApiKey)
+        private async Task<ExternalSystem> FindByApiKeyAsync(string secretApiKey, CancellationToken cancellationToken)
         {
             try
             {
-                return repository.GetByApiKey(secretApiKey);
+                return await repository.GetByApiKeyAsync(secretApiKey, cancellationToken);
             }
             catch (DuplicateApiKeyException exception)
             {

@@ -2,6 +2,7 @@ using System;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Controllers;
@@ -40,7 +41,7 @@ public class AuthenticationControllerThrottlingTests
         AuthenticationRequestThrottle.ResetUnprocessedForwardedHeadersReport();
         AuthenticationThrottlingHttpContextExtensions.ResetDefaultThrottle();
         userAuthenticator = Substitute.For<IUserAuthenticator>();
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult)null);
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((LoginResult)null);
         timeProvider = new ManualTimeProvider();
         throttleLogger = new CapturingLogger<AuthenticationRequestThrottle>();
         throttle = new AuthenticationRequestThrottle(timeProvider, throttleLogger);
@@ -72,7 +73,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.Logon(null, someLogin);
 
         ShouldBeTooManyRequests(result.Result, "20");
-        await userAuthenticator.Received(5).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(5).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
         throttleLogger.Warnings.Should().ContainSingle()
             .Which.Should().Contain("slowed down").And.NotContain(someLogin.UserName).And.NotContain(SomeClientAddress.ToString());
     }
@@ -127,10 +128,10 @@ public class AuthenticationControllerThrottlingTests
     public async Task FourFailedLogonsThenSuccess_WhenFailingTwiceMore_ShouldStillCallAuthenticator()
     {
         await FailLogonsAsync(4);
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new LoginResult());
         UseNewRequest();
         await controller.Logon(null, someLogin);
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult)null);
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((LoginResult)null);
         await FailLogonsAsync(2);
         UseNewRequest();
 
@@ -152,7 +153,7 @@ public class AuthenticationControllerThrottlingTests
 
         allowedResult.Result.Should().BeOfType<UnauthorizedResult>();
         ShouldBeTooManyRequests(refusedResult.Result, "60");
-        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -160,7 +161,7 @@ public class AuthenticationControllerThrottlingTests
     {
         await FailLogonsAsync(5);
         timeProvider.Advance(TimeSpan.FromSeconds(30));
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new LoginResult());
         UseNewRequest();
         await controller.Logon(null, someLogin);
         UseNewRequest();
@@ -181,7 +182,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.Logon(null, someLogin);
 
         ShouldBeTooManyRequests(result.Result, "30");
-        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -195,7 +196,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.Logon(null, someLogin);
 
         result.Result.Should().BeOfType<UnauthorizedResult>();
-        await userAuthenticator.Received(7).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(7).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -236,7 +237,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.Logon(null, someLogin);
 
         result.Result.Should().BeOfType<UnauthorizedResult>();
-        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(6).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -282,7 +283,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.RecoverAccountAsync(request);
 
         ShouldBeTooManyRequests(result, "480");
-        await userAuthenticator.Received(2).RecoverAccountAsync(Arg.Any<string>());
+        await userAuthenticator.Received(2).RecoverAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         throttleLogger.Warnings.Should().ContainSingle()
             .Which.Should().NotContain(email);
     }
@@ -356,7 +357,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.ValidateRecoverAccount(request);
 
         ShouldBeTooManyRequests(result, "600");
-        await userAuthenticator.Received(10).ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.Received(10).ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -369,7 +370,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.SendNewCodeAsync();
 
         ShouldBeTooManyRequests(result, "600");
-        await userAuthenticator.Received(2).SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>());
+        await userAuthenticator.Received(2).SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -443,14 +444,14 @@ public class AuthenticationControllerThrottlingTests
     [Test]
     public async Task FiveLogonsThatThrow_WhenLoggingOnWithTheRightPassword_ShouldCallAuthenticator()
     {
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).ThrowsAsync(new InvalidOperationException("unavailable"));
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("unavailable"));
         for (var attempt = 0; attempt < 5; attempt++)
         {
             UseNewRequest();
             var failingLogon = () => controller.Logon(null, someLogin);
             await failingLogon.Should().ThrowAsync<InvalidOperationException>();
         }
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(new LoginResult());
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new LoginResult());
         UseNewRequest();
 
         var result = await controller.Logon(null, someLogin);
@@ -462,11 +463,11 @@ public class AuthenticationControllerThrottlingTests
     public async Task FourFailedLogonsThenOneThatThrows_WhenLoggingOnAgain_ShouldCallAuthenticator()
     {
         await FailLogonsAsync(4);
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).ThrowsAsync(new InvalidOperationException("unavailable"));
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new InvalidOperationException("unavailable"));
         UseNewRequest();
         var failingLogon = () => controller.Logon(null, someLogin);
         await failingLogon.Should().ThrowAsync<InvalidOperationException>();
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns((LoginResult)null);
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((LoginResult)null);
         UseNewRequest();
 
         var result = await controller.Logon(null, someLogin);
@@ -481,7 +482,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.RecoverAccountAsync(new AccountRecoveryRequest { Email = blankEmail });
 
         result.Should().BeOfType<NoContentResult>();
-        await userAuthenticator.DidNotReceive().RecoverAccountAsync(Arg.Any<string>());
+        await userAuthenticator.DidNotReceive().RecoverAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [TestCase(null)]
@@ -491,7 +492,7 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.ValidateRecoverAccount(new AccountRecoveryValidationRequest { Email = blankEmail, ValidationCode = "12345678" });
 
         result.Should().BeOfType<BadRequestResult>();
-        await userAuthenticator.DidNotReceive().ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>());
+        await userAuthenticator.DidNotReceive().ValidateAccountRecoveryAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

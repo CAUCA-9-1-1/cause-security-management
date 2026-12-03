@@ -2,6 +2,7 @@
 using Cause.SecurityManagement.Core;
 
 using System.Threading.Tasks;
+using System.Threading;
 
 using Cause.SecurityManagement.Models;
 
@@ -50,8 +51,8 @@ public class UserTokenRefresherWithoutDeviceManagerTests
         var someUserId = Guid.NewGuid();
         var someUserToken = new UserToken { ForIssuer = null, AccessToken = someAccessToken, RefreshToken = someRefreshToken, IdUser = someUserId };
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);
@@ -98,8 +99,8 @@ public class UserTokenRefresherWithDeviceManagerTests
         var someUserToken = new UserToken { ForIssuer = null, AccessToken = someAccessToken, RefreshToken = someRefreshToken, IdUser = someUserId, SpecificDeviceId = someDeviceId };
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
 
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);
@@ -121,8 +122,8 @@ public class UserTokenRefresherWithDeviceManagerTests
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
         var someDeviceId = Guid.NewGuid();
         deviceManager.GetCurrentDeviceIdAsync(Arg.Is(someUserId)).Returns(someDeviceId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);

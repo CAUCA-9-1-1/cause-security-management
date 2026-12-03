@@ -90,159 +90,159 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public void ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldReturnFalseWhenCurrentPasswordIsNotTheSame()
+        public async Task ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldReturnFalseWhenCurrentPasswordIsNotTheSame()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
             var currentPassword = "currentPassword";
             var encodedPassword = new PasswordGenerator().EncodePassword(currentPassword, securityConfiguration.PackageName);
             var user = new User { Password = encodedPassword };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var newPassword = "newPassword";
 
-            var result= userManagementService.ChangePassword(user.Id, newPassword, false, "wrongPassword");
+            var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false, "wrongPassword");
 
             result.Should().BeFalse();
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
         
         [Test]
-        public void ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldSaveNewPasswordWhenCurrentPasswordIsTheSame()
+        public async Task ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldSaveNewPasswordWhenCurrentPasswordIsTheSame()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
             var currentPassword = "currentPassword";
             var encodedPassword = new PasswordGenerator().EncodePassword(currentPassword, securityConfiguration.PackageName);
             var user = new User { Password = encodedPassword };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var newPassword = "newPassword";
 
-            var result= userManagementService.ChangePassword(user.Id, newPassword, false, currentPassword);
+            var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false, currentPassword);
 
             result.Should().BeTrue();
             user.Password.Should().Be(new PasswordGenerator().EncodePassword(newPassword, securityConfiguration.PackageName)); 
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
         
         [Test]
-        public void ValidateCurrentPasswordNotActivated_WhenChangingPassword_ShouldSaveUserWithNewPassword()
+        public async Task ValidateCurrentPasswordNotActivated_WhenChangingPassword_ShouldSaveUserWithNewPassword()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "" };
             var newPassword = "newPassword";
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result= userManagementService.ChangePassword(user.Id, newPassword, false);
+            var result= await userManagementService.ChangePasswordAsync(user.Id, newPassword, false);
 
             result.Should().BeTrue();
             user.Password.Should().Be(new PasswordGenerator().EncodePassword(newPassword, securityConfiguration.PackageName));
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldReturnFalseWhenCurrentPasswordIsEmpty()
+        public async Task ValidateCurrentPasswordActivated_WhenChangingPassword_ShouldReturnFalseWhenCurrentPasswordIsEmpty()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
             var encodedPassword = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName);
             var user = new User { Password = encodedPassword };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
 
             result.Should().BeFalse();
             user.Password.Should().Be(encodedPassword);
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void WrongCurrentPassword_WhenMissingValuesAreAccepted_ShouldReturnFalseWithoutSaving()
+        public async Task WrongCurrentPassword_WhenMissingValuesAreAccepted_ShouldReturnFalseWithoutSaving()
         {
             new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
             var encodedPassword = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName);
             var user = new User { Password = encodedPassword };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "wrongPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "wrongPassword");
 
             result.Should().BeFalse();
             user.Password.Should().Be(encodedPassword);
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void RightCurrentPassword_WhenMissingValuesAreAccepted_ShouldSaveNewPassword()
+        public async Task RightCurrentPassword_WhenMissingValuesAreAccepted_ShouldSaveNewPassword()
         {
             new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
             var user = new User { Password = new PasswordGenerator().EncodePassword("currentPassword", securityConfiguration.PackageName) };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "currentPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "currentPassword");
 
             result.Should().BeTrue();
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void CurrentPassword_WhenUserHasNoStoredPassword_ShouldReturnFalse()
+        public async Task CurrentPassword_WhenUserHasNoStoredPassword_ShouldReturnFalse()
         {
             var user = new User { Password = null };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, "anyPassword");
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, "anyPassword");
 
             result.Should().BeFalse();
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void MissingCurrentPassword_WhenBeforeTheAcceptanceDate_ShouldSaveNewPassword()
+        public async Task MissingCurrentPassword_WhenBeforeTheAcceptanceDate_ShouldSaveNewPassword()
         {
             new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(1));
             var user = new User { Password = "storedPassword" };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
 
             result.Should().BeTrue();
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void MissingCurrentPassword_WhenTheAcceptanceDateHasPassed_ShouldReturnFalseWithoutSaving()
+        public async Task MissingCurrentPassword_WhenTheAcceptanceDateHasPassed_ShouldReturnFalseWithoutSaving()
         {
             new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(-1));
             var user = new User { Password = "storedPassword" };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePassword(user.Id, "newPassword", false, null);
+            var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null);
 
             result.Should().BeFalse();
             user.Password.Should().Be("storedPassword");
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void ValidateCurrentPasswordActivated_WhenChangingPasswordFromRecovery_ShouldSaveNewPasswordWithoutCurrentPassword()
+        public async Task ValidateCurrentPasswordActivated_WhenChangingPasswordFromRecovery_ShouldSaveNewPasswordWithoutCurrentPassword()
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
             var user = new User { Password = "unknownPassword", PasswordMustBeResetAfterLogin = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
-            var result = userManagementService.ChangePasswordFromRecovery(user.Id, "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
             result.Should().BeTrue();
             user.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", securityConfiguration.PackageName));
             user.PasswordMustBeResetAfterLogin.Should().BeFalse();
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [Test]
-        public void UnknownUser_WhenChangingPasswordFromRecovery_ShouldReturnFalse()
+        public async Task UnknownUser_WhenChangingPasswordFromRecovery_ShouldReturnFalse()
         {
-            userRepository.Get(Arg.Any<Guid>()).Returns((User)null);
+            userRepository.GetAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns((User)null);
 
-            var result = userManagementService.ChangePasswordFromRecovery(Guid.NewGuid(), "newPassword");
+            var result = await userManagementService.ChangePasswordFromRecoveryAsync(Guid.NewGuid(), "newPassword");
 
             result.Should().BeFalse();
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         }
 
         [TestCase(null)]
@@ -252,13 +252,13 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "storedPassword" };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangePasswordAsync(user.Id, blankPassword, false);
 
             result.Should().BeFalse();
             user.Password.Should().Be("storedPassword");
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
             await userRepository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
             emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
         }
@@ -269,28 +269,15 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task BlankNewPassword_WhenChangingPasswordFromRecovery_ShouldReturnFalseWithoutSaving(string blankPassword)
         {
             var user = new User { Password = "storedPassword", PasswordMustBeResetAfterLogin = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, blankPassword);
 
             result.Should().BeFalse();
             user.Password.Should().Be("storedPassword");
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
             await userRepository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
             emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
-        }
-
-        [Test]
-        public void BlankNewPassword_WhenChangingPasswordSynchronously_ShouldReturnFalseWithoutSaving()
-        {
-            SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
-            var user = new User { Password = "storedPassword" };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
-
-            var result = userManagementService.ChangePassword(user.Id, "  ", false);
-
-            result.Should().BeFalse();
-            userRepository.DidNotReceive().SaveChanges();
         }
 
         [Test]
@@ -298,7 +285,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var cancellationToken = new CancellationTokenSource().Token;
 
             var result = await userManagementService.ChangePasswordAsync(user.Id, "newPassword", false, null, cancellationToken);
@@ -307,7 +294,7 @@ namespace Cause.SecurityManagement.Tests.Services
             Received.InOrder(() =>
             {
                 userRepository.RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Is(cancellationToken));
-                userRepository.SaveChanges();
+                userRepository.SaveChangesAsync(Arg.Any<CancellationToken>());
                 emailSender.SendEmailForModifiedPassword(Arg.Is("someone@example.test"));
             });
         }
@@ -317,7 +304,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             var cancellationToken = new CancellationTokenSource().Token;
 
             var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", null, "someAccessToken", cancellationToken);
@@ -326,7 +313,7 @@ namespace Cause.SecurityManagement.Tests.Services
             Received.InOrder(() =>
             {
                 userRepository.RemoveAllTokensExceptAsync(Arg.Is(user.Id), Arg.Is("someAccessToken"), Arg.Is(cancellationToken));
-                userRepository.SaveChanges();
+                userRepository.SaveChangesAsync(Arg.Any<CancellationToken>());
                 emailSender.SendEmailForModifiedPassword(Arg.Is("someone@example.test"));
             });
             await userRepository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
@@ -338,7 +325,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", null, accessToken);
 
@@ -352,7 +339,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = true;
             var user = new User { Password = "storedPassword", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangeOwnPasswordAsync(user.Id, "newPassword", "wrongPassword", "someAccessToken");
 
@@ -365,7 +352,7 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task ActiveUser_WhenChangingPasswordFromRecovery_ShouldRevokeAllTokensAndSendEmailOnce()
         {
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
@@ -375,30 +362,17 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public void ActiveUser_WhenChangingPasswordSynchronouslyFromRecovery_ShouldRevokeAllTokensAndSendEmailOnce()
-        {
-            var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
-
-            var result = userManagementService.ChangePasswordFromRecovery(user.Id, "newPassword");
-
-            result.Should().BeTrue();
-            userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
-            emailSender.Received(1).SendEmailForModifiedPassword(Arg.Is("someone@example.test"));
-        }
-
-        [Test]
         public async Task RevocationFailing_WhenChangingPasswordFromRecovery_ShouldLeavePasswordUnchanged()
         {
             var user = new User { Password = "storedPassword", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             userRepository.RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException()));
 
             var act = () => userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
             await act.Should().ThrowAsync<InvalidOperationException>();
             user.Password.Should().Be("storedPassword");
-            userRepository.DidNotReceive().SaveChanges();
+            await userRepository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
             emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
         }
 
@@ -406,7 +380,7 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task InactiveUser_WhenChangingPasswordFromRecovery_ShouldRevokeAllTokensWithoutSendingEmail()
         {
             var user = new User { Password = "", Email = "someone@example.test", IsActive = false };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
@@ -420,7 +394,7 @@ namespace Cause.SecurityManagement.Tests.Services
         {
             var service = new UserManagementService<TUser>(configuration, userGroupRepository, userPermissionRepository, userRepository, userGroupPermissionService, userPermissionService);
             var user = new User { Password = "", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
 
             var result = await service.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
@@ -432,14 +406,14 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task EmailSenderThrowing_WhenChangingPasswordFromRecovery_ShouldLogTheFailureAndKeepTheChange()
         {
             var user = new User { Password = "", Email = "someone@example.test", IsActive = true };
-            userRepository.Get(Arg.Is(user.Id)).Returns(user);
+            userRepository.GetAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(user);
             emailSender.When(sender => sender.SendEmailForModifiedPassword(Arg.Any<string>())).Do(_ => throw new NotImplementedException());
 
             var result = await userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "newPassword");
 
             result.Should().BeTrue();
             user.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", securityConfiguration.PackageName));
-            userRepository.Received(1).SaveChanges();
+            await userRepository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
             logger.ReceivedCalls()
                 .Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)call.GetArguments()[0] == LogLevel.Error)
                 .Should().Be(1);
@@ -449,11 +423,11 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldRevokeAllTokensOfTheUser()
         {
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "temporaryPassword", IsActive = true };
-            userRepository.Any(Arg.Is(user.Id)).Returns(true);
+            userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
             userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
 
-            var result = userManagementService.UpdateUser(user);
+            var result = await userManagementService.UpdateUserAsync(user);
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
@@ -465,12 +439,12 @@ namespace Cause.SecurityManagement.Tests.Services
         public async Task AdministratorLeavingPasswordBlank_WhenUpdatingUser_ShouldKeepTokens(string blankPassword)
         {
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = blankPassword, IsActive = true };
-            userRepository.Any(Arg.Is(user.Id)).Returns(true);
+            userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
             userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
-            userRepository.GetPassword(Arg.Is(user.Id)).Returns("storedPassword");
+            userRepository.GetPasswordAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns("storedPassword");
 
-            var result = userManagementService.UpdateUser(user);
+            var result = await userManagementService.UpdateUserAsync(user);
 
             result.Should().BeTrue();
             await userRepository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());

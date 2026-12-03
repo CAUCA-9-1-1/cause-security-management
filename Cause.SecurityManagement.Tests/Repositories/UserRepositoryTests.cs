@@ -64,7 +64,7 @@ namespace Cause.SecurityManagement.Tests.Repositories
             await using var readContext = new TestUserContext(options);
             var repository = new UserRepository<TestUser>(readContext);
 
-            var found = repository.GetEntityByUsername(user.Email);
+            var found = await repository.GetEntityByUsernameAsync(user.Email);
 
             found.Id.Should().Be(user.Id);
         }
@@ -79,7 +79,7 @@ namespace Cause.SecurityManagement.Tests.Repositories
             await using var readContext = new TestUserContext(options);
             var repository = new UserRepository<TestUser>(readContext);
 
-            var found = repository.GetEntityByUsername(firstUser.Email);
+            var found = await repository.GetEntityByUsernameAsync(firstUser.Email);
 
             found.Should().BeNull();
         }
@@ -94,7 +94,7 @@ namespace Cause.SecurityManagement.Tests.Repositories
             await using var readContext = new TestUserContext(options);
             var repository = new UserRepository<TestUser>(readContext);
 
-            var found = repository.GetEntityByUsername(firstUser.Email);
+            var found = await repository.GetEntityByUsernameAsync(firstUser.Email);
 
             found.Should().BeNull();
         }

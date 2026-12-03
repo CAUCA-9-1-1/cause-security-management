@@ -30,72 +30,72 @@ namespace Cause.SecurityManagement.Core.Repositories
             return context.Users.Where(u => u.IsActive);
         }
 
-        public TUser GetEntityById(Guid idUser)
+        public Task<TUser> GetEntityByIdAsync(Guid entityId, CancellationToken cancellationToken = default)
         {
             return context.Users
-                    .SingleOrDefault(user => user.Id == idUser && user.IsActive);
+                    .SingleOrDefaultAsync(user => user.Id == entityId && user.IsActive, cancellationToken);
         }
 
-        public TUser GetEntity(string userName, string password)
+        public Task<TUser> GetEntityAsync(string userName, string password, CancellationToken cancellationToken = default)
         {
             return context.Users
-                .SingleOrDefault(user => user.UserName == userName && user.Password.ToUpper() == password && user.IsActive);
+                .SingleOrDefaultAsync(user => user.UserName == userName && user.Password.ToUpper() == password && user.IsActive, cancellationToken);
         }
 
-        public void AddToken(UserToken token)
+        public async Task AddTokenAsync(UserToken token, CancellationToken cancellationToken = default)
         {
             context.Add(token);
-            context.SaveChanges();
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public UserToken GetToken(Guid idUser, string refreshToken)
-        {
-            var userToken = context.UserTokens
-                .FirstOrDefault(t => t.IdUser == idUser && t.RefreshToken == refreshToken);
-            return userToken;
-        }
-
-        public bool HasToken(Guid entityId, string refreshToken)
+        public Task<UserToken> GetTokenAsync(Guid idUser, string refreshToken, CancellationToken cancellationToken = default)
         {
             return context.UserTokens
-                .Any(t => t.IdUser == entityId && t.RefreshToken == refreshToken);
+                .FirstOrDefaultAsync(t => t.IdUser == idUser && t.RefreshToken == refreshToken, cancellationToken);
         }
 
-        public TUser GetEntityByUsername(string userName)
+        public Task<bool> HasTokenAsync(Guid entityId, string refreshToken, CancellationToken cancellationToken = default)
         {
-            var matchingUsers = context.Users
+            return context.UserTokens
+                .AnyAsync(t => t.IdUser == entityId && t.RefreshToken == refreshToken, cancellationToken);
+        }
+
+        public async Task<TUser> GetEntityByUsernameAsync(string userName, CancellationToken cancellationToken = default)
+        {
+            var matchingUsers = await context.Users
                 .Where(user => (user.UserName == userName || user.Email == userName) && user.IsActive)
                 .Take(2)
-                .ToList();
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
             return matchingUsers.Count == 1 ? matchingUsers[0] : null;
         }
 
-        public string GetPassword(Guid userId)
+        public Task<string> GetPasswordAsync(Guid userId, CancellationToken cancellationToken = default)
         {
             return context.Users.AsNoTracking()
                 .Where(u => u.Id == userId)
-                .Select(u => u.Password).First();
+                .Select(u => u.Password).FirstAsync(cancellationToken);
         }
 
-        public bool UserNameAlreadyUsed(TUser user)
+        public Task<bool> UserNameAlreadyUsedAsync(TUser user, CancellationToken cancellationToken = default)
         {
-            return context.Users.Any(c => c.UserName == user.UserName && c.Id != user.Id && c.IsActive);
+            return context.Users.AnyAsync(c => c.UserName == user.UserName && c.Id != user.Id && c.IsActive, cancellationToken);
         }
 
-        public bool EmailIsAlreadyInUse(string email, Guid idUserToIgnore)
+        public Task<bool> EmailIsAlreadyInUseAsync(string email, Guid idUserToIgnore, CancellationToken cancellationToken = default)
         {
             return context.Users
-                .Any(c => c.Email.ToLower() == email.ToLower() && c.Id != idUserToIgnore && c.IsActive);
+                .AnyAsync(c => c.Email.ToLower() == email.ToLower() && c.Id != idUserToIgnore && c.IsActive, cancellationToken);
         }
 
-        public TUser Get(Guid userId)
+        public async Task<TUser> GetAsync(Guid userId, CancellationToken cancellationToken = default)
         {
-            return context.Users.Find(userId);
+            return await context.Users.FindAsync([userId], cancellationToken).ConfigureAwait(false);
         }
 
-        public bool Any(Guid userId)
+        public Task<bool> AnyAsync(Guid userId, CancellationToken cancellationToken = default)
         {
-            return context.Users.AsNoTracking().Any(u => u.Id == userId);
+            return context.Users.AsNoTracking().AnyAsync(u => u.Id == userId, cancellationToken);
         }
         public void Add(TUser user)
         {
@@ -112,14 +112,11 @@ namespace Cause.SecurityManagement.Core.Repositories
             context.Users.Update(user);
         }
 
-        public void SaveChanges()
+        public Task SaveChangesAsync(CancellationToken cancellationToken = default)
         {
-            context.SaveChanges();
+            return context.SaveChangesAsync(cancellationToken);
         }
-        public Task SaveChangesAsync()
-        {
-            return context.SaveChangesAsync();
-        }
+
         public List<EntityEntry> GetModifieEntities()
         {
             return context.GetModifieObjects();
@@ -153,11 +150,12 @@ namespace Cause.SecurityManagement.Core.Repositories
             return deletedRows == 1;
         }
 
-        public async Task RemoveExistingTokenAsync(Guid entityId, string issuer)
+        public async Task RemoveExistingTokenAsync(Guid entityId, string issuer, CancellationToken cancellationToken = default)
         {
             await context.UserTokens
                 .Where(userToken => userToken.IdUser == entityId && (userToken.ForIssuer == issuer || string.IsNullOrEmpty(userToken.ForIssuer)))
-                .ExecuteDeleteAsync();
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 }

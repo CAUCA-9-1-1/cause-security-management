@@ -224,7 +224,7 @@ public class AuthorizationRejectionLoggerTests
         }
 
         repository = Substitute.For<IExternalSystemRepository>();
-        repository.GetByCertificateSubject(Arg.Is(certificateSubjectDn)).Returns(externalSystem);
+        repository.GetByCertificateSubjectAsync(Arg.Is(certificateSubjectDn), Arg.Any<CancellationToken>()).Returns(externalSystem);
         capturingLoggerProvider = new CapturingLoggerProvider();
 
         var builder = new HostBuilder()

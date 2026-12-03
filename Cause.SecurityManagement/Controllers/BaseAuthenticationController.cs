@@ -58,7 +58,7 @@ public abstract class BaseAuthenticationController(
         LoginResult? result;
         try
         {
-            result = await authenticator.LoginAsync(login.UserName, login.Password);
+            result = await authenticator.LoginAsync(login.UserName, login.Password, HttpContext.RequestAborted);
         }
         catch
         {
@@ -100,7 +100,7 @@ public abstract class BaseAuthenticationController(
 
         try
         {
-            await authenticator.SendNewCodeAsync(communicationType);
+            await authenticator.SendNewCodeAsync(communicationType, HttpContext.RequestAborted);
             return Ok();
         }
         catch (UserValidationCodeNotFoundException)
@@ -120,7 +120,7 @@ public abstract class BaseAuthenticationController(
     {
         try
         {
-            return await authenticator.ValidateMultiFactorCodeAsync(validationInformation);
+            return await authenticator.ValidateMultiFactorCodeAsync(validationInformation, HttpContext.RequestAborted);
         }
         catch (InvalidValidationCodeException exception)
         {
@@ -132,9 +132,9 @@ public abstract class BaseAuthenticationController(
     [ProducesResponseType<bool>(StatusCodes.Status200OK)]
     [SwaggerResponse(StatusCodes.Status200OK, "True if the refresh token is valid, false otherwise", typeof(bool))]
     [SwaggerOperation(Summary = "Checks if the provided refresh token corresponds to a logged-in session")]
-    public bool GetAuthenticationState([FromBody] AuthenticationStateRequest requestBody)
+    public async Task<bool> GetAuthenticationState([FromBody] AuthenticationStateRequest requestBody)
     {
-        return authenticator.IsLoggedIn(requestBody.RefreshToken);
+        return await authenticator.IsLoggedInAsync(requestBody.RefreshToken, HttpContext.RequestAborted);
     }
 
     [Route("Refresh"), HttpPost, AllowAnonymous]
@@ -146,7 +146,7 @@ public abstract class BaseAuthenticationController(
     {
         try
         {
-            var newAccessToken = await tokenRefresher.GetNewAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken);
+            var newAccessToken = await tokenRefresher.GetNewAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken, HttpContext.RequestAborted);
             return Ok(new { AccessToken = newAccessToken, tokens.RefreshToken });
         }
         catch (InvalidTokenException exception)
@@ -189,7 +189,7 @@ public abstract class BaseAuthenticationController(
         if (string.IsNullOrWhiteSpace(request?.Email))
             return NoContent();
 
-        await authenticator.RecoverAccountAsync(request.Email);
+        await authenticator.RecoverAccountAsync(request.Email, HttpContext.RequestAborted);
         return NoContent();
     }
 
@@ -212,7 +212,7 @@ public abstract class BaseAuthenticationController(
         if (string.IsNullOrWhiteSpace(request?.Email))
             return BadRequest();
 
-        var result = await authenticator.ValidateAccountRecoveryAsync(request.Email, request.ValidationCode);
+        var result = await authenticator.ValidateAccountRecoveryAsync(request.Email, request.ValidationCode, HttpContext.RequestAborted);
         if (result is null)
         {
             throttle.RecordFailedAccountRecoveryValidation();

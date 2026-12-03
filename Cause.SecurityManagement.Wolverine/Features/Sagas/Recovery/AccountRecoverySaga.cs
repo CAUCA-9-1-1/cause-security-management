@@ -25,9 +25,9 @@ public class AccountRecoverySaga : Saga
     // Start — sends the recovery code
     // -------------------------------------------------------------------------
 
-    public static async Task<AccountRecoverySaga> StartAsync(StartAccountRecovery message, IEntityAuthenticator authenticator)
+    public static async Task<AccountRecoverySaga> StartAsync(StartAccountRecovery message, IEntityAuthenticator authenticator, CancellationToken cancellationToken)
     {
-        await authenticator.RecoverAccountAsync(message.UsernameOrEmail);
+        await authenticator.RecoverAccountAsync(message.UsernameOrEmail, cancellationToken);
         return new AccountRecoverySaga { Id = message.UsernameOrEmail.Trim() };
     }
 
@@ -35,9 +35,9 @@ public class AccountRecoverySaga : Saga
     // Validate code → completes the saga and returns the recovery token
     // -------------------------------------------------------------------------
 
-    public async Task<LoginResult?> HandleAsync(ValidateAccountRecovery message, IEntityAuthenticator authenticator)
+    public async Task<LoginResult?> HandleAsync(ValidateAccountRecovery message, IEntityAuthenticator authenticator, CancellationToken cancellationToken)
     {
-        var result = await authenticator.ValidateAccountRecoveryAsync(message.UsernameOrEmail, message.ValidationCode);
+        var result = await authenticator.ValidateAccountRecoveryAsync(message.UsernameOrEmail, message.ValidationCode, cancellationToken);
         MarkCompleted();
         return result;
     }

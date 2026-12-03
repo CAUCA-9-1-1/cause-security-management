@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
@@ -13,22 +14,22 @@ public abstract class AuthenticableEntityTokenGenerator<T>(
     IEntityTokenRepository<T> repository,
     IDeviceManager deviceManager = null) where T : BaseToken
 {
-    public virtual async Task<T> GenerateEntityTokenAsync(IAuthenticableEntity entity, string role)
+    public virtual async Task<T> GenerateEntityTokenAsync(IAuthenticableEntity entity, string role, CancellationToken cancellationToken = default)
     {
         var specificDeviceId = await GenerateDeviceWhenNecessaryIdAsync(entity.Id, SecurityRoles.IsTemporaryRole(role));
         var accessToken = generator.GenerateAccessToken(entity.Id.ToString(), entity.UserName, role, AdditionalClaimsGenerator.GetCustomClaims(specificDeviceId));
         var refreshToken = SecurityRoles.IsTemporaryRole(role) ? "" : generator.GenerateRefreshToken();
-        await RemoveExistingTokenWhenNeededAsync(entity, role);
+        await RemoveExistingTokenWhenNeededAsync(entity, role, cancellationToken);
         var token = GenerateEntityToken(entity.Id, accessToken, refreshToken, role, specificDeviceId);
-        repository.AddToken(token);
+        await repository.AddTokenAsync(token, cancellationToken);
         return token;
     }
 
-    private async Task RemoveExistingTokenWhenNeededAsync(IAuthenticableEntity entity, string role)
+    private async Task RemoveExistingTokenWhenNeededAsync(IAuthenticableEntity entity, string role, CancellationToken cancellationToken)
     {
         if (MustRemoveExistingToken(role))
         {
-            await repository.RemoveExistingTokenAsync(entity.Id, configuration.Value.Issuer);
+            await repository.RemoveExistingTokenAsync(entity.Id, configuration.Value.Issuer, cancellationToken);
         }
     }
 

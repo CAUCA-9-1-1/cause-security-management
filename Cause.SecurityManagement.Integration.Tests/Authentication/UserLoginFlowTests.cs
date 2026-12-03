@@ -118,7 +118,7 @@ public class UserLoginFlowTests : IntegrationTestBase
 
         result.Should().NotBeNull();
         CurrentUserService.UserId = result!.IdUser;
-        var tokenExists = _authenticator.IsLoggedIn(result.RefreshToken);
+        var tokenExists = await _authenticator.IsLoggedInAsync(result.RefreshToken);
         tokenExists.Should().BeTrue();
     }
 

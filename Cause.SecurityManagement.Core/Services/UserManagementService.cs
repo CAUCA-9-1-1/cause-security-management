@@ -33,18 +33,17 @@ namespace Cause.SecurityManagement.Core.Services
             return userRepository.GetActiveUsers().ToList();
 		}
 
-		public virtual TUser GetUser(Guid userId)
-		{
-		    return userRepository.Get(userId);
-		}
+        public virtual Task<TUser> GetUserAsync(Guid userId, CancellationToken cancellationToken = default)
+        {
+            return userRepository.GetAsync(userId, cancellationToken);
+        }
 
-		public virtual bool UpdateUser(TUser user)
-		{
-            
-			if (UserNameAlreadyUsed(user))
-				return false;
+        public virtual async Task<bool> UpdateUserAsync(TUser user, CancellationToken cancellationToken = default)
+        {
+            if (await UserNameAlreadyUsedAsync(user, cancellationToken).ConfigureAwait(false))
+                return false;
 
-            if (userRepository.Any(user.Id))
+            if (await userRepository.AnyAsync(user.Id, cancellationToken).ConfigureAwait(false))
                 userRepository.Update(user);
             else
                 userRepository.Add(user);
@@ -52,20 +51,20 @@ namespace Cause.SecurityManagement.Core.Services
             var passwordWasSupplied = !string.IsNullOrWhiteSpace(user.Password);
             UpdateUserGroup(user);
             UpdateUserPermission(user);
-            UpdatePassword(user, true);
+            await UpdatePasswordAsync(user, true, cancellationToken).ConfigureAwait(false);
 
             if (passwordWasSupplied)
-                userRepository.RemoveAllTokensAsync(user.Id).GetAwaiter().GetResult();
+                await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
 
-            userRepository.SaveChanges();
+            await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (user.IsActive)
             {
                 emailSender?.SendEmailForModifiedUser(user.Email);
             }
             return true;
-		}
+        }
 
-        public virtual void UpdatePassword(TUser user, bool userMustResetPasswordWhenPasswordIsChanged)
+        public virtual async Task UpdatePasswordAsync(TUser user, bool userMustResetPasswordWhenPasswordIsChanged, CancellationToken cancellationToken = default)
         {
             if (!string.IsNullOrWhiteSpace(user.Password))
             {
@@ -78,17 +77,17 @@ namespace Cause.SecurityManagement.Core.Services
                     new PasswordGenerator().EncodePassword(user.Password, SecurityConfiguration.PackageName);
             }
             else
-                user.Password = userRepository.GetPassword(user.Id);
-		}
+                user.Password = await userRepository.GetPasswordAsync(user.Id, cancellationToken).ConfigureAwait(false);
+        }
 
-        public virtual bool UserNameAlreadyUsed(TUser user)
-		{
-			return userRepository.UserNameAlreadyUsed(user);
-		}
-
-		public virtual bool EmailIsAlreadyInUse(string email, Guid idUserToIgnore)
+        public virtual Task<bool> UserNameAlreadyUsedAsync(TUser user, CancellationToken cancellationToken = default)
         {
-            return userRepository.EmailIsAlreadyInUse(email, idUserToIgnore);
+            return userRepository.UserNameAlreadyUsedAsync(user, cancellationToken);
+        }
+
+        public virtual Task<bool> EmailIsAlreadyInUseAsync(string email, Guid idUserToIgnore, CancellationToken cancellationToken = default)
+        {
+            return userRepository.EmailIsAlreadyInUseAsync(email, idUserToIgnore, cancellationToken);
         }
 
         public virtual void UpdateUserGroup(User user)
@@ -149,16 +148,6 @@ namespace Cause.SecurityManagement.Core.Services
             });
         }
 
-        public virtual bool ChangePassword(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null)
-        {
-            return ChangePasswordAsync(userId, newPassword, userMustResetPasswordAtNextLogin, currentPassword).GetAwaiter().GetResult();
-        }
-
-        public virtual bool ChangePasswordFromRecovery(Guid userId, string newPassword)
-        {
-            return ChangePasswordFromRecoveryAsync(userId, newPassword).GetAwaiter().GetResult();
-        }
-
         public virtual Task<bool> ChangePasswordAsync(Guid userId, string newPassword, bool userMustResetPasswordAtNextLogin, string currentPassword = null, CancellationToken cancellationToken = default)
         {
             return ChangePasswordKeepingSessionAsync(userId, newPassword, userMustResetPasswordAtNextLogin, currentPassword, null, cancellationToken);
@@ -174,7 +163,7 @@ namespace Cause.SecurityManagement.Core.Services
             if (string.IsNullOrWhiteSpace(newPassword))
                 return false;
 
-            var user = userRepository.Get(userId);
+            var user = await userRepository.GetAsync(userId, cancellationToken).ConfigureAwait(false);
             if (user == null)
                 return false;
 
@@ -207,7 +196,7 @@ namespace Cause.SecurityManagement.Core.Services
             if (string.IsNullOrWhiteSpace(newPassword))
                 return false;
 
-            var user = userRepository.Get(userId);
+            var user = await userRepository.GetAsync(userId, cancellationToken).ConfigureAwait(false);
             if (user == null)
                 return false;
 
@@ -223,22 +212,22 @@ namespace Cause.SecurityManagement.Core.Services
                 await userRepository.RemoveAllTokensExceptAsync(user.Id, keptAccessToken, cancellationToken).ConfigureAwait(false);
             user.Password = new PasswordGenerator().EncodePassword(newPassword, SecurityConfiguration.PackageName);
             user.PasswordMustBeResetAfterLogin = userMustResetPasswordAtNextLogin;
-            userRepository.SaveChanges();
+            await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             PasswordChangeFollowUp.NotifyUser(emailSender, logger, user);
         }
 
-        public virtual bool DeactivateUser(Guid userId)
-		{
-			var user = userRepository.Get(userId);
-			if (user != null)
-			{
-				user.IsActive = false;
-                userRepository.SaveChanges();
-				return true;
-			}
+        public virtual async Task<bool> DeactivateUserAsync(Guid userId, CancellationToken cancellationToken = default)
+        {
+            var user = await userRepository.GetAsync(userId, cancellationToken).ConfigureAwait(false);
+            if (user != null)
+            {
+                user.IsActive = false;
+                await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
 
-			return false;
-		}
+            return false;
+        }
 
 		public virtual List<UserGroup> GetGroups(Guid userId)
         {

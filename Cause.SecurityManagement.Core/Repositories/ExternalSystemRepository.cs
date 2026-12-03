@@ -1,9 +1,11 @@
 using Cause.SecurityManagement.Models;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace Cause.SecurityManagement.Core.Repositories
 {
@@ -17,22 +19,23 @@ namespace Cause.SecurityManagement.Core.Repositories
             this.context = contextProvider.GetContext();
         }
 
-        public void AddToken(ExternalSystemToken token)
+        public async Task AddTokenAsync(ExternalSystemToken token, CancellationToken cancellationToken = default)
         {
             context.Add(token);
-            SaveChanges();
+            await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public ExternalSystem GetByApiKey(string apiKey)
+        public async Task<ExternalSystem> GetByApiKeyAsync(string apiKey, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(apiKey))
                 return null;
 
-            var matchingExternalSystems = context.ExternalSystems
+            var matchingExternalSystems = await context.ExternalSystems
                 .Where(externalSystem => externalSystem.ApiKey == apiKey && externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
                 .OrderBy(externalSystem => externalSystem.Id)
-                .ToList();
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
 
             if (matchingExternalSystems.Count > 1)
             {
@@ -42,13 +45,14 @@ namespace Cause.SecurityManagement.Core.Repositories
             return matchingExternalSystems.FirstOrDefault();
         }
 
-        public ExternalSystem GetByCertificateSubject(string certificateSubject)
+        public async Task<ExternalSystem> GetByCertificateSubjectAsync(string certificateSubject, CancellationToken cancellationToken = default)
         {
-            var matchingExternalSystems = context.ExternalSystems
+            var matchingExternalSystems = await context.ExternalSystems
                 .Where(externalSystem => externalSystem.CertificateSubjectDn == certificateSubject && externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Certificate)
                 .Take(2)
-                .ToList();
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
 
             if (matchingExternalSystems.Count > 1)
             {
@@ -58,25 +62,21 @@ namespace Cause.SecurityManagement.Core.Repositories
             return matchingExternalSystems.FirstOrDefault();
         }
 
-        public ExternalSystem GetById(Guid idExternalSystem)
+        public Task<ExternalSystem> GetByIdAsync(Guid idExternalSystem, CancellationToken cancellationToken = default)
         {
             return context.ExternalSystems
-                .FirstOrDefault(system => system.Id == idExternalSystem && system.IsActive);
+                .FirstOrDefaultAsync(system => system.Id == idExternalSystem && system.IsActive, cancellationToken);
         }
 
-        public ExternalSystemToken GetCurrentToken(Guid idExternalSystem, string refreshToken)
+        public Task<ExternalSystemToken> GetCurrentTokenAsync(Guid idExternalSystem, string refreshToken, CancellationToken cancellationToken = default)
         {
             return context.ExternalSystemTokens
-                .FirstOrDefault(t => t.IdExternalSystem == idExternalSystem && t.RefreshToken == refreshToken);
+                .FirstOrDefaultAsync(t => t.IdExternalSystem == idExternalSystem && t.RefreshToken == refreshToken, cancellationToken);
         }
 
-        public void SaveChanges()
+        public Task SaveChangesAsync(CancellationToken cancellationToken = default)
         {
-            context.SaveChanges();
-        }
-        public Task SaveChangesAsync()
-        {
-            return context.SaveChangesAsync();
+            return context.SaveChangesAsync(cancellationToken);
         }
     }
 }

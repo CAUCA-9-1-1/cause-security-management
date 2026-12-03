@@ -83,7 +83,7 @@ public class SharedThrottleRegistrationTests
         result.Should().BeOfType<StatusCodeResult>()
             .Which.StatusCode.Should().Be(StatusCodes.Status429TooManyRequests);
         controller.Response.Headers.RetryAfter.ToString().Should().Be("600");
-        await authenticator.DidNotReceive().RecoverAccountAsync(Arg.Any<string>());
+        await authenticator.DidNotReceive().RecoverAccountAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

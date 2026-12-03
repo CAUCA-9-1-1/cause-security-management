@@ -16,11 +16,12 @@ public class RefreshEndpoint
         TokenRefreshResult body,
         HttpContext httpContext,
         IEntityTokenRefresher tokenRefresher,
-        ILogger<RefreshEndpoint> logger)
+        ILogger<RefreshEndpoint> logger,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var newAccessToken = await tokenRefresher.GetNewAccessTokenAsync(body.AccessToken, body.RefreshToken);
+            var newAccessToken = await tokenRefresher.GetNewAccessTokenAsync(body.AccessToken, body.RefreshToken, cancellationToken);
             return Results.Ok(new { AccessToken = newAccessToken, body.RefreshToken });
         }
         catch (InvalidTokenException exception)

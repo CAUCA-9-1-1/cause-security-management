@@ -70,7 +70,7 @@ public class UserAuthenticatorTests
     {
         await service.RecoverAccountAsync(blankValue);
 
-        repository.DidNotReceive().GetEntityByUsername(Arg.Any<string>());
+        await repository.DidNotReceive().GetEntityByUsernameAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
         await multiAuthHandler.DidNotReceive().SendAccountRecoveryCodeAsync(Arg.Any<User>(), Arg.Any<ValidationCodeCommunicationType>());
     }
 
@@ -81,7 +81,7 @@ public class UserAuthenticatorTests
         var result = await service.ValidateAccountRecoveryAsync(blankValue, "12345678");
 
         result.Should().BeNull();
-        repository.DidNotReceive().GetEntityByUsername(Arg.Any<string>());
+        await repository.DidNotReceive().GetEntityByUsernameAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -89,7 +89,7 @@ public class UserAuthenticatorTests
     {
         var someUser = new User { Id = someUserId, Email = "someone@example.test", IsActive = true, PasswordMustBeResetAfterLogin = true };
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         var cancellationToken = new CancellationTokenSource().Token;
 
         var result = await service.ChangePasswordAsync("newPassword", cancellationToken);
@@ -100,7 +100,7 @@ public class UserAuthenticatorTests
         Received.InOrder(() =>
         {
             repository.RemoveAllTokensAsync(Arg.Is(someUserId), Arg.Is(cancellationToken));
-            repository.SaveChanges();
+            repository.SaveChangesAsync(Arg.Any<CancellationToken>());
             emailSender.SendEmailForModifiedPassword(Arg.Is("someone@example.test"));
         });
     }
@@ -111,7 +111,7 @@ public class UserAuthenticatorTests
         var serviceWithoutSender = new UserAuthenticator<User>(currentUserService, repository, managementService, multiAuthHandler, generator, userTokenGenerator, Options.Create(configuration));
         var someUser = new User { Id = someUserId, IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
         var result = await serviceWithoutSender.ChangePasswordAsync("newPassword");
 
@@ -124,14 +124,14 @@ public class UserAuthenticatorTests
     {
         var someUser = new User { Id = someUserId, Password = "storedPassword", IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         repository.RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns(Task.FromException(new InvalidOperationException()));
 
         var act = () => service.ChangePasswordAsync("newPassword");
 
         await act.Should().ThrowAsync<InvalidOperationException>();
         someUser.Password.Should().Be("storedPassword");
-        repository.DidNotReceive().SaveChanges();
+        await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }
 
@@ -140,14 +140,14 @@ public class UserAuthenticatorTests
     {
         var someUser = new User { Id = someUserId, Email = "someone@example.test", IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
         emailSender.When(sender => sender.SendEmailForModifiedPassword(Arg.Any<string>())).Do(_ => throw new NotImplementedException());
 
         var result = await service.ChangePasswordAsync("newPassword");
 
         result.Should().BeTrue();
         someUser.Password.Should().Be(new PasswordGenerator().EncodePassword("newPassword", configuration.PackageName));
-        repository.Received(1).SaveChanges();
+        await repository.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
         logger.ReceivedCalls()
             .Count(call => call.GetMethodInfo().Name == nameof(ILogger.Log) && (LogLevel)call.GetArguments()[0] == LogLevel.Error)
             .Should().Be(1);
@@ -157,12 +157,12 @@ public class UserAuthenticatorTests
     public async Task UnknownOrInactiveUser_WhenChangingPassword_ShouldReturnFalseWithoutSaving()
     {
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Any<Guid>()).Returns((User)null);
+        repository.GetEntityByIdAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>()).Returns((User)null);
 
         var result = await service.ChangePasswordAsync("newPassword");
 
         result.Should().BeFalse();
-        repository.DidNotReceive().SaveChanges();
+        await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         await repository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
         emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }
@@ -174,26 +174,14 @@ public class UserAuthenticatorTests
     {
         var someUser = new User { Id = someUserId, Password = "storedPassword", IsActive = true };
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
         var result = await service.ChangePasswordAsync(blankPassword);
 
         result.Should().BeFalse();
         someUser.Password.Should().Be("storedPassword");
-        repository.DidNotReceive().SaveChanges();
+        await repository.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
         await repository.DidNotReceive().RemoveAllTokensAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
-    }
-
-    [Test]
-    public void UnknownUser_WhenChangingPasswordSynchronously_ShouldThrowWithoutSaving()
-    {
-        currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Any<Guid>()).Returns((User)null);
-
-        var act = () => service.ChangePassword("newPassword");
-
-        act.Should().Throw<InvalidOperationException>();
-        repository.DidNotReceive().SaveChanges();
     }
 
     [Test]
@@ -201,12 +189,12 @@ public class UserAuthenticatorTests
     {
         var someUserName = "asdlkfj";
         var somePassword = "aclkvjb";
-        repository.GetEntity(Arg.Is(someUserName), Arg.Is(somePassword)).Returns((User)null);
+        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Is(somePassword), Arg.Any<CancellationToken>()).Returns((User)null);
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
         result.Should().BeNull();
-        repository.DidNotReceive().AddToken(Arg.Any<UserToken>());
+        await repository.DidNotReceive().AddTokenAsync(Arg.Any<UserToken>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -216,12 +204,12 @@ public class UserAuthenticatorTests
         var somePassword = "aclkvjb";
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = true };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer};
-        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup)).Returns(expectedUserToken);
-        repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
+        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
+        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
-        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup));
+        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserPasswordSetup), Arg.Any<CancellationToken>());
         result.MustChangePassword.Should().BeTrue();
         result.AccessToken.Should().Be(expectedUserToken.AccessToken);
         result.RefreshToken.Should().Be(expectedUserToken.RefreshToken);
@@ -234,12 +222,12 @@ public class UserAuthenticatorTests
         var somePassword = "aclkvjb";
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken { AccessToken = "asldkfj", RefreshToken = "alskdjf", IdUser = someUser.Id, ForIssuer = configuration.Issuer };
-        repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
-        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User)).Returns(expectedUserToken);
+        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
+        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
-        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User));
+        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.User), Arg.Any<CancellationToken>());
         result.MustChangePassword.Should().BeFalse();
         result.AccessToken.Should().Be(expectedUserToken.AccessToken);
         result.RefreshToken.Should().Be(expectedUserToken.RefreshToken);
@@ -253,15 +241,15 @@ public class UserAuthenticatorTests
         var somePassword = "aclkvjb";
         var someUser = new User { UserName = "asdf", PasswordMustBeResetAfterLogin = false };
         var expectedUserToken = new UserToken();
-        repository.GetEntity(Arg.Is(someUserName), Arg.Any<string>()).Returns(someUser);
-        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor)).Returns(expectedUserToken);
+        repository.GetEntityAsync(Arg.Is(someUserName), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someUser);
+        userTokenGenerator.GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor), Arg.Any<CancellationToken>()).Returns(expectedUserToken);
 
         var result = await service.LoginAsync(someUserName, somePassword);
 
         result.AccessToken.Should().Be(expectedUserToken.AccessToken);
         result.RefreshToken.Should().Be(expectedUserToken.RefreshToken);
         result.MustChangePassword.Should().BeFalse();
-        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor));
+        await userTokenGenerator.Received(1).GenerateEntityTokenAsync(Arg.Is(someUser), Arg.Is(SecurityRoles.UserLoginWithMultiFactor), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -269,7 +257,7 @@ public class UserAuthenticatorTests
     {
         var someUser = new User();
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
         await service.SendNewCodeAsync();
 
@@ -281,7 +269,7 @@ public class UserAuthenticatorTests
     {
         var someUser = new User();
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
         await service.SendNewCodeAsync();
 
@@ -293,7 +281,7 @@ public class UserAuthenticatorTests
     {
         var someUser = new User();
         currentUserService.GetUserId().Returns(someUserId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
 
         await service.SendNewCodeAsync(ValidationCodeCommunicationType.Voice);
 
@@ -302,15 +290,15 @@ public class UserAuthenticatorTests
 
     [TestCase(true)]
     [TestCase(false)]
-    public void SomeUser_WhenVerifyingAuthenticationState_ShouldCheckInDatabaseIfTokenIsStillValid(bool isLoggedIn)
+    public async Task SomeUser_WhenVerifyingAuthenticationState_ShouldCheckInDatabaseIfTokenIsStillValid(bool isLoggedIn)
     {
         var someToken = "hey ho!";
         currentUserService.GetUserId().Returns(someUserId);
-        repository.HasToken(Arg.Is(someUserId), Arg.Is(someToken)).Returns(isLoggedIn);
+        repository.HasTokenAsync(Arg.Is(someUserId), Arg.Is(someToken), Arg.Any<CancellationToken>()).Returns(isLoggedIn);
 
-        var result = service.IsLoggedIn(someToken);
+        var result = await service.IsLoggedInAsync(someToken);
 
         result.Should().Be(isLoggedIn);
-        repository.Received(1).HasToken(Arg.Is(someUserId), Arg.Is(someToken));
+        await repository.Received(1).HasTokenAsync(Arg.Is(someUserId), Arg.Is(someToken), Arg.Any<CancellationToken>());
     }
 }

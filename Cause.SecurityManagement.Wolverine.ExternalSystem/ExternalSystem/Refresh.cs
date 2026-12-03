@@ -12,19 +12,19 @@ public class ExternalSystemRefreshEndpoint
 {
     [WolverinePost("/api/ExternalSystemAuthentication/Refresh")]
     [AllowAnonymous]
-    public static Task<IResult> HandleAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger)
-        => RefreshAsync(body, httpContext, svc, logger);
+    public static Task<IResult> HandleAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger, CancellationToken cancellationToken)
+        => RefreshAsync(body, httpContext, svc, logger, cancellationToken);
 
     [WolverinePost("/api/Authentication/RefreshForExternalSystem")]
     [AllowAnonymous]
-    public static Task<IResult> HandleLegacyAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger)
-        => RefreshAsync(body, httpContext, svc, logger);
+    public static Task<IResult> HandleLegacyAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger, CancellationToken cancellationToken)
+        => RefreshAsync(body, httpContext, svc, logger, cancellationToken);
 
-    private static async Task<IResult> RefreshAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger)
+    private static async Task<IResult> RefreshAsync(TokenRefreshResult body, HttpContext httpContext, IExternalSystemAuthenticationService svc, ILogger<ExternalSystemRefreshEndpoint> logger, CancellationToken cancellationToken)
     {
         try
         {
-            var newAccessToken = await svc.RefreshAccessTokenAsync(body.AccessToken, body.RefreshToken);
+            var newAccessToken = await svc.RefreshAccessTokenAsync(body.AccessToken, body.RefreshToken, cancellationToken);
             return Results.Ok(new { AccessToken = newAccessToken, body.RefreshToken });
         }
         catch (InvalidTokenException exception)

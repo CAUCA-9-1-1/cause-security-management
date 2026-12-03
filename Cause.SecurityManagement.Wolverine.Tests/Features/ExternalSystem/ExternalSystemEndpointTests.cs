@@ -23,36 +23,36 @@ public class ExternalSystemLogonEndpointTests
     public void SetUp() => svc = Substitute.For<IExternalSystemAuthenticationService>();
 
     [Test]
-    public void WithValidApiKey_WhenLoggingIn_ShouldReturnLoginResult()
+    public async Task WithValidApiKey_WhenLoggingIn_ShouldReturnLoginResult()
     {
         var token = new ExternalSystemToken { AccessToken = "at", RefreshToken = "rt", ExpiresOn = DateTime.UtcNow };
         var system = new ExternalSystemModel { Id = Guid.NewGuid(), Name = "SomeSystem" };
-        svc.Login("key").Returns((token, system));
+        svc.LoginAsync("key", Arg.Any<CancellationToken>()).Returns((token, system));
 
-        var result = ExternalSystemLogonEndpoint.Handle(new ExternalSystemLoginInformations { Apikey = "key" }, svc);
+        var result = await ExternalSystemLogonEndpoint.HandleAsync(new ExternalSystemLoginInformations { Apikey = "key" }, svc, CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>()
             .Which.Value!.Name.Should().Be("SomeSystem");
     }
 
     [Test]
-    public void WithInvalidApiKey_WhenLoggingIn_ShouldReturnUnauthorized()
+    public async Task WithInvalidApiKey_WhenLoggingIn_ShouldReturnUnauthorized()
     {
-        svc.Login(Arg.Any<string>()).Returns(((ExternalSystemToken?)null, (ExternalSystemModel?)null));
+        svc.LoginAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(((ExternalSystemToken?)null, (ExternalSystemModel?)null));
 
-        var result = ExternalSystemLogonEndpoint.Handle(new ExternalSystemLoginInformations { Apikey = "bad" }, svc);
+        var result = await ExternalSystemLogonEndpoint.HandleAsync(new ExternalSystemLoginInformations { Apikey = "bad" }, svc, CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }
 
     [Test]
-    public void SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldLetTheExceptionSurfaceAsAServerError()
+    public async Task SeveralSystemsSharingTheApiKey_WhenLoggingIn_ShouldLetTheExceptionSurfaceAsAServerError()
     {
-        svc.Login(Arg.Any<string>()).Throws(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
+        svc.LoginAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
 
-        var act = () => ExternalSystemLogonEndpoint.Handle(new ExternalSystemLoginInformations { Apikey = "shared" }, svc);
+        var act = () => ExternalSystemLogonEndpoint.HandleAsync(new ExternalSystemLoginInformations { Apikey = "shared" }, svc, CancellationToken.None);
 
-        act.Should().Throw<DuplicateApiKeyException>();
+        await act.Should().ThrowAsync<DuplicateApiKeyException>();
     }
 }
 
@@ -76,9 +76,9 @@ public class ExternalSystemRefreshEndpointTests
     [Test]
     public async Task WithValidTokens_WhenRefreshing_ShouldReturnOk()
     {
-        svc.RefreshAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken).Returns("newAt");
+        svc.RefreshAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken, Arg.Any<CancellationToken>()).Returns("newAt");
 
-        var result = await ExternalSystemRefreshEndpoint.HandleAsync(tokens, httpContext, svc, logger);
+        var result = await ExternalSystemRefreshEndpoint.HandleAsync(tokens, httpContext, svc, logger, CancellationToken.None);
 
         result.Should().BeAssignableTo<Microsoft.AspNetCore.Http.IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(200);
@@ -98,9 +98,9 @@ public class ExternalSystemRefreshEndpointTests
     [TestCaseSource(nameof(RefreshExceptions))]
     public async Task WithException_WhenRefreshing_ShouldReturnUnauthorizedAndSetHeader(Exception ex, string expectedHeader)
     {
-        svc.RefreshAccessTokenAsync(Arg.Any<string>(), Arg.Any<string>()).ThrowsAsync(ex);
+        svc.RefreshAccessTokenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(ex);
 
-        var result = await ExternalSystemRefreshEndpoint.HandleAsync(tokens, httpContext, svc, logger);
+        var result = await ExternalSystemRefreshEndpoint.HandleAsync(tokens, httpContext, svc, logger, CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
         httpContext.Response.Headers.ContainsKey(expectedHeader).Should().BeTrue();

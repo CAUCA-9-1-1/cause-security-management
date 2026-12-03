@@ -21,19 +21,19 @@ public class SendValidationCodeEndpointTests
     [Test]
     public async Task WhenSendingCode_ShouldReturnOk()
     {
-        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create());
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(), CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok>();
-        await authenticator.Received(1).SendNewCodeAsync(ValidationCodeCommunicationType.Sms);
+        await authenticator.Received(1).SendNewCodeAsync(ValidationCodeCommunicationType.Sms, Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task WhenCodeNotFound_ShouldReturnUnauthorized()
     {
-        authenticator.SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>())
+        authenticator.SendNewCodeAsync(Arg.Any<ValidationCodeCommunicationType>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new UserValidationCodeNotFoundException());
 
-        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create());
+        var result = await SendValidationCodeEndpoint.HandleAsync(ValidationCodeCommunicationType.Sms, authenticator, ThrottledHttpContext.Create(), CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
     }
@@ -52,9 +52,9 @@ public class VerifyValidationCodeEndpointTests
     {
         var expected = new LoginResult { AccessToken = "tok" };
         var body = new ValidationInformation { ValidationCode = "123456" };
-        authenticator.ValidateMultiFactorCodeAsync(body).Returns(expected);
+        authenticator.ValidateMultiFactorCodeAsync(body, Arg.Any<CancellationToken>()).Returns(expected);
 
-        var result = await VerifyValidationCodeEndpoint.HandleAsync(body, authenticator);
+        var result = await VerifyValidationCodeEndpoint.HandleAsync(body, authenticator, CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.Ok<LoginResult>>()
             .Which.Value.Should().Be(expected);
@@ -64,10 +64,10 @@ public class VerifyValidationCodeEndpointTests
     public async Task WithInvalidCode_WhenVerifying_ShouldReturnBadRequest()
     {
         var body = new ValidationInformation { ValidationCode = "000000" };
-        authenticator.ValidateMultiFactorCodeAsync(body)
+        authenticator.ValidateMultiFactorCodeAsync(body, Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidValidationCodeException("bad"));
 
-        var result = await VerifyValidationCodeEndpoint.HandleAsync(body, authenticator);
+        var result = await VerifyValidationCodeEndpoint.HandleAsync(body, authenticator, CancellationToken.None);
 
         result.Should().BeAssignableTo<Microsoft.AspNetCore.Http.IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(400);

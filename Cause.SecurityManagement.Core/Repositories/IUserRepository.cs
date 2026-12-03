@@ -12,11 +12,11 @@ namespace Cause.SecurityManagement.Core.Repositories
         where TUser : User, new()
     {
         IQueryable<TUser> GetActiveUsers();
-        string GetPassword(Guid userId);
-        bool UserNameAlreadyUsed(TUser user);
-        bool EmailIsAlreadyInUse(string email, Guid idUserToIgnore);
-        TUser Get(Guid userId);
-        bool Any(Guid userId);
+        Task<string> GetPasswordAsync(Guid userId, CancellationToken cancellationToken = default);
+        Task<bool> UserNameAlreadyUsedAsync(TUser user, CancellationToken cancellationToken = default);
+        Task<bool> EmailIsAlreadyInUseAsync(string email, Guid idUserToIgnore, CancellationToken cancellationToken = default);
+        Task<TUser> GetAsync(Guid userId, CancellationToken cancellationToken = default);
+        Task<bool> AnyAsync(Guid userId, CancellationToken cancellationToken = default);
         void Add(TUser user);
         void Remove(TUser user);
         void Update(TUser user);

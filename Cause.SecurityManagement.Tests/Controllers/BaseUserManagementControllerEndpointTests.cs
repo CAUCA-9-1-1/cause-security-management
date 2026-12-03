@@ -78,23 +78,23 @@ public class BaseUserManagementControllerEndpointTests
     public async Task UserRoute_WhenCalledWithGet_ShouldNotBeRouted()
     {
         var userId = Guid.NewGuid();
-        userService.GetUser(userId).Returns(new User { Id = userId });
+        userService.GetUserAsync(userId, Arg.Any<CancellationToken>()).Returns(new User { Id = userId });
 
         var response = await SendAsync(HttpMethod.Get, $"api/users/{userId}");
 
         response.StatusCode.Should().BeOneOf(HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed);
-        userService.DidNotReceive().GetUser(Arg.Any<Guid>());
+        await userService.DidNotReceive().GetUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task UserNameAlreadyExistRoute_WhenCalledWithPost_ShouldStillBeRouted()
     {
-        userService.UserNameAlreadyUsed(Arg.Any<User>()).Returns(true);
+        userService.UserNameAlreadyUsedAsync(Arg.Any<User>(), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/UserNameAlreadyExist", JsonContent.Create(new User()));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        userService.Received(1).UserNameAlreadyUsed(Arg.Any<User>());
+        await userService.Received(1).UserNameAlreadyUsedAsync(Arg.Any<User>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -103,7 +103,7 @@ public class BaseUserManagementControllerEndpointTests
         var response = await SendAsync(HttpMethod.Post, "api/users", JsonContent.Create(new User()));
 
         response.StatusCode.Should().BeOneOf(HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed);
-        userService.DidNotReceive().UpdateUser(Arg.Any<User>());
+        await userService.DidNotReceive().UpdateUserAsync(Arg.Any<User>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -171,7 +171,7 @@ public class BaseUserManagementControllerEndpointTests
         var response = await SendAsync(HttpMethod.Delete, $"api/users/{userId}");
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-        userService.DidNotReceive().DeactivateUser(Arg.Any<Guid>());
+        await userService.DidNotReceive().DeactivateUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -179,12 +179,12 @@ public class BaseUserManagementControllerEndpointTests
     {
         var userId = Guid.NewGuid();
         deactivationPolicy.Allowed = true;
-        userService.DeactivateUser(userId).Returns(true);
+        userService.DeactivateUserAsync(userId, Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Delete, $"api/users/{userId}");
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        userService.Received(1).DeactivateUser(userId);
+        await userService.Received(1).DeactivateUserAsync(userId, Arg.Any<CancellationToken>());
     }
 
     [Test]

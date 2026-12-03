@@ -70,7 +70,7 @@ public class AuthenticationControllerTests
         var result = await controller.SendNewCodeAsync();
 
         result.Should().BeOfType<OkResult>();
-        await userAuthenticator.Received(1).SendNewCodeAsync(Arg.Is(ValidationCodeCommunicationType.Sms));
+        await userAuthenticator.Received(1).SendNewCodeAsync(Arg.Is(ValidationCodeCommunicationType.Sms), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -79,7 +79,7 @@ public class AuthenticationControllerTests
         var result = await controller.SendNewCodeAsync(ValidationCodeCommunicationType.Voice);
 
         result.Should().BeOfType<OkResult>();
-        await userAuthenticator.Received(1).SendNewCodeAsync(Arg.Is(ValidationCodeCommunicationType.Voice));
+        await userAuthenticator.Received(1).SendNewCodeAsync(Arg.Is(ValidationCodeCommunicationType.Voice), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -119,7 +119,7 @@ public class AuthenticationControllerTests
 
         var result = await controller.Logon(null, loginInformations);
 
-        await userAuthenticator.Received(1).LoginAsync(Arg.Is(loginInformations.UserName), Arg.Is(loginInformations.Password));
+        await userAuthenticator.Received(1).LoginAsync(Arg.Is(loginInformations.UserName), Arg.Is(loginInformations.Password), Arg.Any<CancellationToken>());
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().Be(null);
         result.Value.Should().BeOfType<LoginResult>();
@@ -133,7 +133,7 @@ public class AuthenticationControllerTests
 
         var result = await controller.Logon(loginInformationHeader, null);
 
-        await userAuthenticator.Received(1).LoginAsync(Arg.Is(loginInformations.UserName), Arg.Is(loginInformations.Password));
+        await userAuthenticator.Received(1).LoginAsync(Arg.Is(loginInformations.UserName), Arg.Is(loginInformations.Password), Arg.Any<CancellationToken>());
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().Be(null);
         result.Value.Should().BeOfType<LoginResult>();
@@ -170,7 +170,7 @@ public class AuthenticationControllerTests
     {
         var requestData = new TokenRefreshResult { AccessToken = "oldToken", RefreshToken = "SomeRefreshToken" };
         var newAccessToken = "newToken";
-        userTokenRefresher.GetNewAccessTokenAsync(Arg.Is(requestData.AccessToken), Arg.Is(requestData.RefreshToken)).Returns(newAccessToken);
+        userTokenRefresher.GetNewAccessTokenAsync(Arg.Is(requestData.AccessToken), Arg.Is(requestData.RefreshToken), Arg.Any<CancellationToken>()).Returns(newAccessToken);
 
         var result = await controller.GetNewAccessTokenAsync(requestData);
 
@@ -179,23 +179,23 @@ public class AuthenticationControllerTests
     }
 
     [Test]
-    public void UnauthorizedUser_WhenCheckingState_ShouldNotBeAuthorized()
+    public async Task UnauthorizedUser_WhenCheckingState_ShouldNotBeAuthorized()
     {
         var someRefreshToken = "twi108";
-        userAuthenticator.IsLoggedIn(Arg.Is(someRefreshToken)).Returns(false);
+        userAuthenticator.IsLoggedInAsync(Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(false);
 
-        var result = controller.GetAuthenticationState(new() { RefreshToken = someRefreshToken });
+        var result = await controller.GetAuthenticationState(new() { RefreshToken = someRefreshToken });
 
         result.Should().BeFalse();
     }
 
     [Test]
-    public void AuthorizedUser_WhenCheckingState_ShouldBeAuthorized()
+    public async Task AuthorizedUser_WhenCheckingState_ShouldBeAuthorized()
     {
         var someRefreshToken = "twi108";
-        userAuthenticator.IsLoggedIn(Arg.Is(someRefreshToken)).Returns(true);
+        userAuthenticator.IsLoggedInAsync(Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(true);
 
-        var result = controller.GetAuthenticationState(new() { RefreshToken = someRefreshToken });
+        var result = await controller.GetAuthenticationState(new() { RefreshToken = someRefreshToken });
 
         result.Should().BeTrue();
     }
@@ -266,7 +266,7 @@ public class AuthenticationControllerTests
 
         var result = await controller.RecoverAccountAsync(someRequest);
 
-        await userAuthenticator.Received(1).RecoverAccountAsync(Arg.Is(someEmail));
+        await userAuthenticator.Received(1).RecoverAccountAsync(Arg.Is(someEmail), Arg.Any<CancellationToken>());
         result.Should().BeOfType<NoContentResult>();
     }
 
@@ -277,7 +277,7 @@ public class AuthenticationControllerTests
         var someValidationCode = "aCode";
         var someRequest = new AccountRecoveryValidationRequest { Email = someEmail, ValidationCode = someValidationCode };
         var someLoginResult = new LoginResult();
-        userAuthenticator.ValidateAccountRecoveryAsync(Arg.Is(someEmail), Arg.Is(someValidationCode)).Returns(someLoginResult);
+        userAuthenticator.ValidateAccountRecoveryAsync(Arg.Is(someEmail), Arg.Is(someValidationCode), Arg.Any<CancellationToken>()).Returns(someLoginResult);
 
         var result = await controller.ValidateRecoverAccount(someRequest);
 
@@ -290,7 +290,7 @@ public class AuthenticationControllerTests
         var someEmail = "anEmail";
         var someValidationCode = "aCode";
         var someRequest = new AccountRecoveryValidationRequest { Email = someEmail, ValidationCode = someValidationCode };
-        userAuthenticator.ValidateAccountRecoveryAsync(Arg.Is(someEmail), Arg.Is(someValidationCode)).Returns((LoginResult)null);
+        userAuthenticator.ValidateAccountRecoveryAsync(Arg.Is(someEmail), Arg.Is(someValidationCode), Arg.Any<CancellationToken>()).Returns((LoginResult)null);
 
         var result = await controller.ValidateRecoverAccount(someRequest);
 
@@ -312,7 +312,7 @@ public class AuthenticationControllerTests
     public async Task WithInvalidInformation_WhenGettingNewAccessToken_ShouldBeUnauthorized(Exception exception, string expectedHeader, string expectedHeaderValue)
     {
         var requestData = new TokenRefreshResult { AccessToken = "oldToken", RefreshToken = "SomeRefreshToken" };
-        userTokenRefresher.GetNewAccessTokenAsync(Arg.Is(requestData.AccessToken), Arg.Is(requestData.RefreshToken)).ThrowsAsync(exception);
+        userTokenRefresher.GetNewAccessTokenAsync(Arg.Is(requestData.AccessToken), Arg.Is(requestData.RefreshToken), Arg.Any<CancellationToken>()).ThrowsAsync(exception);
 
         var result = await controller.GetNewAccessTokenAsync(requestData);
 
@@ -325,7 +325,7 @@ public class AuthenticationControllerTests
     {
         var someLoginResult = new LoginResult();
 
-        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(someLoginResult);
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(someLoginResult);
     }
 
     private void SetAuthorizationHeader(string value)

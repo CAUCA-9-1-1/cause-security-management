@@ -29,9 +29,9 @@ public class AdministratorUserGeneratorTests : IntegrationTestBase
     }
 
     [Test]
-    public void NoAdminUser_WhenEnsuringAdminIsCreated_CreatesAdminThatMustResetItsPassword()
+    public async Task NoAdminUser_WhenEnsuringAdminIsCreated_CreatesAdminThatMustResetItsPassword()
     {
-        _generator.EnsureAdminIsCreated();
+        await _generator.EnsureAdminIsCreatedAsync();
 
         using var verificationContext = DatabaseFixture.CreateContext();
         var admin = verificationContext.Users.Single(user => user.UserName == AdminUserName);
@@ -40,13 +40,13 @@ public class AdministratorUserGeneratorTests : IntegrationTestBase
     }
 
     [Test]
-    public void ExistingAdminUser_WhenEnsuringAdminIsCreated_LeavesItUntouched()
+    public async Task ExistingAdminUser_WhenEnsuringAdminIsCreated_LeavesItUntouched()
     {
         var existingAdmin = new UserBuilder(Context, TestConfiguration.PackageName)
             .WithUserName(AdminUserName)
             .Build();
 
-        _generator.EnsureAdminIsCreated();
+        await _generator.EnsureAdminIsCreatedAsync();
 
         using var verificationContext = DatabaseFixture.CreateContext();
         var admins = verificationContext.Users.Where(user => user.UserName == AdminUserName).ToList();

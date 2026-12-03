@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
@@ -19,9 +20,9 @@ public class UserTokenGenerator<TUser>(
         return new UserToken { IdUser = entityId };
     }
 
-    public Task<UserToken> GenerateUserTokenAsync(User user, string role)
+    public Task<UserToken> GenerateUserTokenAsync(User user, string role, CancellationToken cancellationToken = default)
     {
-        return GenerateEntityTokenAsync(user, role);
+        return GenerateEntityTokenAsync(user, role, cancellationToken);
     }
 
     public UserToken GenerateUserToken(Guid userId, string accessToken, string refreshToken, string role, Guid? specificDeviceId = null)

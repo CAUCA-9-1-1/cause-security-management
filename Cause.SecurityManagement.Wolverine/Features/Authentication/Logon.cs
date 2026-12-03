@@ -25,7 +25,8 @@ public class LogonEndpoint
         [FromHeader(Name = "auth")] string? authorizationHeader,
         LoginInformations? body,
         IEntityAuthenticator authenticator,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
     {
         var login = GetLoginFromHeader(authorizationHeader) ?? body;
         if (login is null) return Results.Unauthorized();
@@ -39,7 +40,7 @@ public class LogonEndpoint
         LoginResult? result;
         try
         {
-            result = await authenticator.LoginAsync(login.UserName, login.Password);
+            result = await authenticator.LoginAsync(login.UserName, login.Password, cancellationToken);
         }
         catch
         {
