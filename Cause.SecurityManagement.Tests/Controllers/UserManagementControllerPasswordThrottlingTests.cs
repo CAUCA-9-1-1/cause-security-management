@@ -24,7 +24,7 @@ public class UserManagementControllerPasswordThrottlingTests
 {
     private const string WrongPassword = "wrongPassword";
     private const string RightPassword = "rightPassword";
-    private readonly Guid someUserId = Guid.NewGuid();
+    private readonly Guid someUserId = Guid.Parse("3f6c1d2b-8e47-4b90-9c15-27d4f8a1b6e3");
 
     private IUserManagementService<User> userService;
     private ICurrentUserService currentUserService;
@@ -102,15 +102,19 @@ public class UserManagementControllerPasswordThrottlingTests
     }
 
     [Test]
-    public void SlowedDownPasswordChange_WhenThirtySecondsHavePassed_ShouldCallServiceOnce()
+    public void SlowedDownPasswordChange_WhenThirtySecondsHavePassed_ShouldAcceptOneAttemptThenAnswerTooManyRequests()
     {
         FailCurrentPasswordChecks(someUserId, 5);
         timeProvider.Advance(TimeSpan.FromSeconds(30));
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(RightPassword));
+        var acceptedResult = controller.ChangePassword(CreateBody(WrongPassword));
+        UseNewRequest(someUserId);
+        var refusedResult = controller.ChangePassword(CreateBody(RightPassword));
 
-        result.Should().BeOfType<NoContentResult>();
+        acceptedResult.Should().BeOfType<NotFoundResult>();
+        ShouldBeTooManyRequests(refusedResult, "60");
+        userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
     }
 
     [Test]

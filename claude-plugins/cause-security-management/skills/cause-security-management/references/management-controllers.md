@@ -184,8 +184,8 @@ public class UserManagementController(IUserManagementService<User> service, IUse
   or `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)`). A `currentPassword` that is sent is always
   checked: 404 when wrong, and after 5 failures the user is slowed down like `Logon` (429 + `Retry-After`).
   A `UserRecovery` caller needs no current password, but its token is single-use (401 on replay).
-- In 10.x, a subclass silently exposed the inherited actions (`GET` list, `GET {userId}`, groups,
-  permissions). When upgrading, check what your subclass used to publish and whether a client relied on it.
+- In 10.x, a subclass silently exposed the inherited actions (`POST` to create or update a user,
+  `GET` list, `GET {userId}`, groups, permissions). When upgrading, check what your subclass used to publish and whether a client relied on it.
 - A permission attribute on this subclass also applies to `POST password` (requirements combine with
   AND) and would lock out users without the tag and every `UserRecovery` caller.
 - Removed actions and their replacements: `GET` list → `BaseUserListController`; `GET {userId}`,

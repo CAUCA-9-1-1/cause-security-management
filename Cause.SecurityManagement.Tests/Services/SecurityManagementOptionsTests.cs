@@ -146,6 +146,31 @@ public class SecurityManagementOptionsTests
     }
 
     [Test]
+    public void DisabledValidationThenAcceptanceDate_WhenTheDateHasPassed_ShouldRefuseAMissingCurrentPassword()
+    {
+        var options = new SecurityManagementOptions();
+        options.DisableCurrentPasswordValidationOnPasswordChange();
+
+        options.AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange.Should().BeTrue();
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddTicks(-1)).Should().BeTrue();
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddDays(1)).Should().BeFalse();
+    }
+
+    [Test]
+    public void AcceptanceDateThenDisabledValidation_WhenTheDateHasPassed_ShouldStillAcceptAMissingCurrentPassword()
+    {
+        var options = new SecurityManagementOptions();
+        options.AllowMissingCurrentPasswordOnPasswordChangeUntil(SomeDate);
+
+        options.DisableCurrentPasswordValidationOnPasswordChange();
+
+        SecurityManagementOptions.MissingCurrentPasswordAcceptedUntil.Should().BeNull();
+        SecurityManagementOptions.MissingCurrentPasswordIsAccepted(SomeDate.AddYears(10)).Should().BeTrue();
+    }
+
+    [Test]
     public void Options_WhenUsingCurrentPasswordValidation_ShouldClearTheAcceptanceDate()
     {
         var options = new SecurityManagementOptions();

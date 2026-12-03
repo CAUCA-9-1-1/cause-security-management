@@ -196,8 +196,9 @@ public sealed class AuthenticationRequestThrottle : IDisposable
     /// Reserves a current-password check for a user, with the same slowdown as the logon: 5 checks are accepted,
     /// then one check after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes.
     /// A reserved check counts as a failure until <see cref="RecordSuccessfulCurrentPasswordCheck"/> or
-    /// <see cref="ReleaseCurrentPasswordCheck"/>; 15 minutes without a failure ends the slowdown. The counter is
-    /// separate from the logon one.
+    /// <see cref="ReleaseCurrentPasswordCheck"/>; 15 minutes without a failure ends the slowdown. If the user fails
+    /// again within one hour after a slowdown ended, only one check is accepted before the slowdown resumes at the
+    /// last interval reached. The counter is separate from the logon one.
     /// </summary>
     /// <param name="userId">The user whose current password is checked.</param>
     /// <returns>A reserved decision to pass to <see cref="ReleaseCurrentPasswordCheck"/>, or a refused one whose

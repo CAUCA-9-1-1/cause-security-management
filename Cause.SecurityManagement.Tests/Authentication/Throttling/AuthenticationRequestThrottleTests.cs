@@ -16,6 +16,7 @@ namespace Cause.SecurityManagement.Tests.Authentication.Throttling;
 public class AuthenticationRequestThrottleTests
 {
     private const string SomeUserName = "someone@example.test";
+    private static readonly Guid UserIdWithoutFoldedLetterPairs = Guid.Parse("3f6c1d2b-8e47-4b90-9c15-27d4f8a1b6e3");
     private static readonly IPAddress SomeClientAddress = IPAddress.Parse("192.0.2.10");
     private ManualTimeProvider timeProvider;
     private CapturingLogger<AuthenticationRequestThrottle> logger;
@@ -699,7 +700,7 @@ public class AuthenticationRequestThrottleTests
     [Test]
     public void FiveFailedLogons_WhenCheckingTheCurrentPasswordOfTheSameKey_ShouldBeAllowed()
     {
-        var userId = Guid.NewGuid();
+        var userId = UserIdWithoutFoldedLetterPairs;
         for (var failure = 0; failure < 5; failure++)
         {
             throttle.TryBeginLogon(userId.ToString("N"), SomeClientAddress);
@@ -752,6 +753,33 @@ public class AuthenticationRequestThrottleTests
         throttle.TryStartAccountRecovery(SomeUserName).IsAllowed.Should().BeTrue();
         throttle.TryValidateAccountRecovery(SomeUserName).IsAllowed.Should().BeTrue();
         throttle.TryResendValidationCode(userId).IsAllowed.Should().BeTrue();
+    }
+
+    [Test]
+    public void ThrottlingDisabled_WhenRecordingASuccessfulCurrentPasswordCheck_ShouldKeepTheSlowdown()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 5);
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+
+        throttle.RecordSuccessfulCurrentPasswordCheck(userId);
+
+        _ = new SecurityManagementOptions();
+        throttle.TryBeginCurrentPasswordCheck(userId).IsAllowed.Should().BeFalse();
+    }
+
+    [Test]
+    public void ThrottlingDisabled_WhenReleasingAReservedCurrentPasswordCheck_ShouldKeepTheReservation()
+    {
+        var userId = Guid.NewGuid();
+        FailCurrentPasswordChecks(userId, 4);
+        var reservation = throttle.TryBeginCurrentPasswordCheck(userId);
+        new SecurityManagementOptions().DisableAuthenticationThrottling();
+
+        throttle.ReleaseCurrentPasswordCheck(userId, reservation);
+
+        _ = new SecurityManagementOptions();
+        throttle.TryBeginCurrentPasswordCheck(userId).IsAllowed.Should().BeFalse();
     }
 
     private void FailCurrentPasswordChecks(Guid userId, int count)

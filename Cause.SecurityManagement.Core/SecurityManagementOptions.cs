@@ -22,14 +22,16 @@ public class SecurityManagementOptions
     /// <summary>
     /// Whether <c>POST api/users/password</c> refuses a missing current password from a RegularUser (400). A current
     /// password that is sent is always compared, whatever this value. Reset to <c>true</c> by the options constructor;
-    /// set it through <see cref="UseCurrentPasswordValidationOnPasswordChange"/> or
-    /// <see cref="DisableCurrentPasswordValidationOnPasswordChange"/>.
+    /// set it through <see cref="UseCurrentPasswordValidationOnPasswordChange"/>,
+    /// <see cref="DisableCurrentPasswordValidationOnPasswordChange"/> or
+    /// <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>; the last of these calls wins.
     /// </summary>
     public static bool ValidateCurrentPasswordOnPasswordChange { get; set; } = true;
 
     /// <summary>
     /// When set, a missing current password is accepted until this time, then refused. Reset to <c>null</c> by the
-    /// options constructor; set it through <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>.
+    /// options constructor; set it through <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>, and cleared by
+    /// <see cref="UseCurrentPasswordValidationOnPasswordChange"/> and <see cref="DisableCurrentPasswordValidationOnPasswordChange"/>.
     /// </summary>
     public static DateTimeOffset? MissingCurrentPasswordAcceptedUntil { get; private set; }
 
@@ -117,21 +119,25 @@ public class SecurityManagementOptions
 
     /// <summary>
     /// Accepts a missing current password on a password change, with no end date. A current password that is sent
-    /// is still compared, and a wrong one is refused.
+    /// is still compared, and a wrong one is refused. Cancels an earlier
+    /// <see cref="AllowMissingCurrentPasswordOnPasswordChangeUntil"/>.
     /// </summary>
     public void DisableCurrentPasswordValidationOnPasswordChange()
     {
         ValidateCurrentPasswordOnPasswordChange = false;
+        MissingCurrentPasswordAcceptedUntil = null;
     }
 
     /// <summary>
     /// Accepts a missing current password on a password change until <paramref name="until"/>, then refuses it,
     /// for a transition while clients are updated. A current password that is sent is still compared. The time is
-    /// read from <see cref="TimeProvider.System"/>.
+    /// read from <see cref="TimeProvider.System"/>. Cancels an earlier
+    /// <see cref="DisableCurrentPasswordValidationOnPasswordChange"/>.
     /// </summary>
     /// <param name="until">The first time at which a missing current password is refused.</param>
     public void AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset until)
     {
+        ValidateCurrentPasswordOnPasswordChange = true;
         MissingCurrentPasswordAcceptedUntil = until;
     }
 

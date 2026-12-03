@@ -95,13 +95,15 @@ The replacement controllers are only as protected as the host makes them: gate `
 Other changes:
 - `DeleteUser` now requires your subclass to implement `CanDeactivateUser(Guid userId)`, see the example above.
 - `POST password` always changes the password of the user identified by the caller's token. The `id` sent in the body is ignored.
-- The current password is now required by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A `currentPassword` that is sent is always compared with the stored one, in constant time, whatever the options below; a wrong value answers 404 and counts toward the limit on wrong current passwords (see [request limits](#breaking-changes-request-limits-and-validation-codes)).
+- The current password is now required by default: clients must send `currentPassword`, otherwise the action answers 400. Callers authenticated with the `UserRecovery` role (account recovery flows) are exempt. A `currentPassword` that is sent is always compared with the stored one, in constant time, whatever the options below; a wrong value answers 404 and counts toward the limit on wrong current passwords (see [request limits](#breaking-changes-request-limits-and-validation-codes)). A host with its own `IUserManagementService<TUser>` implementation must also compare a `currentPassword` that is sent, whatever `ValidateCurrentPasswordOnPasswordChange` says: that flag only decides whether a missing value is accepted.
 - A host whose clients do not send the current password yet can accept a missing value in the `InjectSecurityServices` options callback:
   - `options.AllowMissingCurrentPasswordOnPasswordChangeUntil(new DateTimeOffset(2027, 3, 1, 0, 0, 0, TimeSpan.Zero))` accepts it until that time, then answers 400. The time is read from `TimeProvider.System` (the server's UTC clock), not from a `TimeProvider` registered in the container. Use it for a transition while clients are updated.
   - `options.DisableCurrentPasswordValidationOnPasswordChange()` accepts it with no end date. Since 11.1.1 it no longer skips the check of a current password that is sent.
   - `options.UseCurrentPasswordValidationOnPasswordChange()` restores the default and cancels both.
 
-  `ValidateCurrentPasswordOnPasswordChange` and `MissingCurrentPasswordAcceptedUntil` of `SecurityManagementOptions` reflect these choices. Setting them before `InjectSecurityServices` has no effect, because the options constructor resets them to `true` and `null`.
+  These three calls replace each other: the last one wins. `AllowMissingCurrentPasswordOnPasswordChangeUntil` after `DisableCurrentPasswordValidationOnPasswordChange` refuses a missing value after the date, and `DisableCurrentPasswordValidationOnPasswordChange` after the date accepts it with no end date.
+
+  `ValidateCurrentPasswordOnPasswordChange` and `MissingCurrentPasswordAcceptedUntil` of `SecurityManagementOptions` reflect these choices; `MissingCurrentPasswordAcceptedUntil` is read-only. Setting `ValidateCurrentPasswordOnPasswordChange` directly before `InjectSecurityServices` has no effect, because the options constructor resets it to `true` and the date to `null`; use the calls above in the options callback.
 - `IUserManagementService<TUser>` has a new `ChangePasswordFromRecovery(Guid userId, string newPassword)` member, implemented by `UserManagementService<TUser>`. `ChangePassword` returns `false` rather than throwing when `currentPassword` is wrong, or empty and not accepted.
 
 Migration notes:
@@ -208,7 +210,7 @@ Request limits, answered with 429 and a `Retry-After` header (whole seconds unti
 | `POST api/Authentication/RecoverAccountValidation` | user name or email, folded (see below) | 10 requests per 10 minutes, on top of the per-code limits |
 | `POST api/Authentication/Logon` | user name, folded (see below) | after 5 failed logins within 15 minutes, the next attempt is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts are refused without checking the password; a success, or 15 minutes without a failure, ends the slowdown; a user name that fails again within one hour after a slowdown ended gets one attempt, then the slowdown resumes at the last interval reached |
 | `GET api/Authentication/validationCode` | user id of the token (no limit when the token carries no user id) | 2 requests per 10 minutes |
-| `POST api/users/password` (`BaseUserManagementController.ChangePassword`, MVC only), `RegularUser` path, when `currentPassword` is sent | user id of the token, in a counter separate from the logon one | the same slowdown as the logon: after 5 wrong current passwords within 15 minutes, the next attempt is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts are refused without checking the password; a successful change, or 15 minutes without a failure, ends the slowdown. A wrong current password still answers 404. A missing current password (400, or accepted by the options) and the `UserRecovery` path are not counted |
+| `POST api/users/password` (`BaseUserManagementController.ChangePassword`, MVC only), `RegularUser` path, when `currentPassword` is sent | user id of the token, in a counter separate from the logon one | the same slowdown as the logon: after 5 wrong current passwords within 15 minutes, the next attempt is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts are refused without checking the password; a successful change, or 15 minutes without a failure, ends the slowdown; a user who fails again within one hour after a slowdown ended gets one attempt, then the slowdown resumes at the last interval reached. A wrong current password still answers 404. A missing current password (400, or accepted by the options) and the `UserRecovery` path are not counted |
 
 - The limits are kept in memory, in each process, and are best-effort. With several replicas, a client can get up to the limit times the number of replicas; a per-IP limit at the reverse proxy helps only when the proxy sees the real client addresses; behind address translation it becomes one limit shared by every client. Each kind of limit has its own bounded store; when a store is full, new keys are not limited until entries expire, and one warning is logged per store. When a store reaches its capacity, keys with a single attempt are evicted before keys at their limit.
 - An anonymous caller who knows a user name or email can use up its recovery requests and validations, and so keep self-service account recovery from completing for that account while the windows last. Password login and a reset by an administrator still work.
@@ -233,7 +235,7 @@ Lookup and interface changes:
 #### Protecting your own flows
 A host can apply the library's limits to its own endpoints, for example a code sent by phone. Inject `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter`: they are the singletons registered by `InjectSecurityServices<TUser>` and used by the library endpoints, so a user's budget is shared between your flows and the library's. The limits are the constants described above and cannot be configured.
 
-- `AuthenticationRequestThrottle`: `TryStartAccountRecovery` and `TryValidateAccountRecovery` (key: user name or email, folded), `TryResendValidationCode` (key: user id), and `TryBeginCurrentPasswordCheck`, `RecordFailedCurrentPasswordCheck`, `RecordSuccessfulCurrentPasswordCheck`, `ReleaseCurrentPasswordCheck` for a flow that checks the current password (key: user id). Each returns a `ThrottleDecision`; when `IsAllowed` is `false`, answer 429 without doing the work. `RecordFailedAccountRecoveryValidation` feeds the process-wide monitoring error and refuses nothing.
+- `AuthenticationRequestThrottle`: `TryStartAccountRecovery` and `TryValidateAccountRecovery` (key: user name or email, folded; the same budget as the library's `RecoverAccount` and `RecoverAccountValidation`), `TryResendValidationCode` (key: user id), and `TryBeginCurrentPasswordCheck`, `RecordFailedCurrentPasswordCheck`, `RecordSuccessfulCurrentPasswordCheck`, `ReleaseCurrentPasswordCheck` for a flow that checks the current password (key: user id). Each returns a `ThrottleDecision`; when `IsAllowed` is `false`, answer 429 without doing the work. `RecordFailedAccountRecoveryValidation` feeds the process-wide monitoring error and refuses nothing.
 - These methods answer "allowed", or do nothing, after `DisableAuthenticationThrottling()`, like the library endpoints. `RecordFailedAccountRecoveryValidation` stays on, like the other monitoring signals.
 - `ValidationCodeAttemptLimiter`: `BeginAttempt(userId, type, codeCanBeDeleted)` before comparing a code, `RecordSuccess` when it is valid, `RecordNewCode` when you issue a new one. The counters are kept per user id and `ValidationCodeType`, so a flow that uses `MultiFactorLogin` or `AccountRecovery` shares the counters of the library's codes of that type. These limits stay on after `DisableAuthenticationThrottling()`.
 - `Response.SetRetryAfter(decision)` (or `httpContext.Response.SetRetryAfter(decision)` in a minimal API or Wolverine endpoint) writes `Retry-After` in whole seconds, rounded up, at least 1. Set the 429 status code yourself.
@@ -253,7 +255,9 @@ public class PhoneVerificationController(
         if (!decision.IsAllowed)
             return TooManyRequests(decision);
 
-        await phoneCodes.SendAsync(request.UserName);
+        var userId = await phoneCodes.SendAsync(request.UserName);
+        if (userId is { } issuedFor)
+            attemptLimiter.RecordNewCode(issuedFor, ValidationCodeType.MultiFactorLogin);
         return NoContent();
     }
 
@@ -283,6 +287,8 @@ public class PhoneVerificationController(
     }
 }
 ```
+
+In this example `phoneCodes.SendAsync` returns the id of the user who received a code, or `null` for an unknown account. `TryStartAccountRecovery` shares its budget with the library's `RecoverAccount`: two phone-code requests for a user name also refuse `RecoverAccount` for that key for 10 minutes, and the reverse. This is intended: each account has one budget for the flows that send it a code, whichever endpoint starts them.
 
 The types are in `Cause.SecurityManagement.Core.Authentication.Throttling`. Host unit tests should create their own `AuthenticationRequestThrottle` and `ValidationCodeAttemptLimiter` (both accept an optional `TimeProvider` and logger) rather than share the registered instances between tests.
 

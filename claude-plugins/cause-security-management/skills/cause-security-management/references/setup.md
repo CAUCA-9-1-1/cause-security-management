@@ -167,8 +167,8 @@ app.UseAuthorization();
 | `UseMultiFactorAuthentication<TSender>()` | MFA with a code sender (`IAuthenticationValidationCodeSender<TUser>`); the library checks the stored code itself |
 | `UseMultiFactorAuthentication<TSender, TValidator>()` | MFA with a sender and a validator (`IAuthenticationValidationCodeValidator<TUser>`) |
 | `UseCurrentPasswordValidationOnPasswordChange()` | A password change through `POST api/users/password` requires the current password. It is the default, and it clears a transition date |
-| `DisableCurrentPasswordValidationOnPasswordChange()` | Accepts a **missing** current password; one that is sent is still checked. Setting the static property before `InjectSecurityServices` has no effect |
-| `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)` | Accepts a missing current password until `date`, then answers 400. For clients that cannot be upgraded at once |
+| `DisableCurrentPasswordValidationOnPasswordChange()` | Accepts a **missing** current password, with no end date (it clears a transition date); one that is sent is still checked. Setting the static property before `InjectSecurityServices` has no effect |
+| `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)` | Accepts a missing current password until `date`, then answers 400. For clients that cannot be upgraded at once. Between this and `DisableCurrentPasswordValidationOnPasswordChange()`, the last call wins |
 | `DisableAuthenticationThrottling()` | Turns off the request limits (429 + `Retry-After`) on `Logon`, `RecoverAccount`, `RecoverAccountValidation`, the MFA code resend and the current-password check of `POST api/users/password`, including calls a host makes to the public throttle methods. The per-code limits, the issuance cap and the recovery-validation monitoring stay on |
 | `DisableLogonThrottling()` | Turns off only the `Logon` slowdown and the optional client-address lock; the other request limits stay on |
 | `UseLogonLockByClientAddress()` | Adds the 15-minute lock per user name and client address on `Logon`. Only for an API that sees real client addresses |
