@@ -180,8 +180,12 @@ public class UserManagementController(IUserManagementService<User> service, IUse
   An override of `DeleteUser` that does not call `base` skips it.
 - `POST password` (`[Authorize(Roles = SecurityRoles.UserAndUserRecovery)]`) always targets the user of
   the caller's token; the `Id` in the body is ignored. A `RegularUser` must send `currentPassword`
-  (400 otherwise) unless the host called `DisableCurrentPasswordValidationOnPasswordChange()`. A
-  `UserRecovery` caller needs no current password, but its token is single-use (401 on replay).
+  (400 otherwise) unless the host accepts a missing one (`DisableCurrentPasswordValidationOnPasswordChange()`
+  or `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)`). A `currentPassword` that is sent is always
+  checked: 404 when wrong, and after 5 failures the user is slowed down like `Logon` (429 + `Retry-After`).
+  A `UserRecovery` caller needs no current password, but its token is single-use (401 on replay).
+- In 10.x, a subclass silently exposed the inherited actions (`GET` list, `GET {userId}`, groups,
+  permissions). When upgrading, check what your subclass used to publish and whether a client relied on it.
 - A permission attribute on this subclass also applies to `POST password` (requirements combine with
   AND) and would lock out users without the tag and every `UserRecovery` caller.
 - Removed actions and their replacements: `GET` list → `BaseUserListController`; `GET {userId}`,

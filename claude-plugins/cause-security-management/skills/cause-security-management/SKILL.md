@@ -16,8 +16,8 @@ description: >
 
 # Cause.SecurityManagement
 
-Packages 11.1.0, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
-(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.1.0 source on 2026-12-02.
+Packages 11.1.1, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
+(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.1.1 source on 2026-12-02.
 
 | Package | Content | Published |
 |---|---|---|
@@ -110,6 +110,14 @@ or review.
 **Passwords**
 - `PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery` tokens, once each. A logged-in user
   changes the password through `POST api/users/password`, which requires `currentPassword` by default.
+  A `currentPassword` that is sent is always checked; the host switches only accept a **missing** one
+  (`DisableCurrentPasswordValidationOnPasswordChange()`, or `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)`
+  for a transition). After 5 wrong current passwords the endpoint slows the user down like `Logon` (429 +
+  `Retry-After`).
+- A host flow that issues or checks its own codes (phone code, invitation, recovery) gets none of the
+  library limits unless it calls them: inject `AuthenticationRequestThrottle` and
+  `ValidationCodeAttemptLimiter` (DI singletons, shared with the library endpoints) and answer 429 with
+  `Response.SetRetryAfter(decision)`. See [references/setup.md](references/setup.md).
 - Every password change revokes the user's refresh tokens (a user changing their own password keeps the
   current session) and calls `IEmailForUserModificationSender` when one is registered.
 - A host `BaseAuthenticator` subclass must implement `OnPasswordChangingAsync` and
@@ -117,9 +125,9 @@ or review.
   before upgrading.
 
 **Runtime state**
-- `SecurityManagementOptions` keeps the MFA flag, the current-password flag and the authentication
-  scheme in **static** properties, and each `new SecurityManagementOptions()` turns MFA off and
-  current-password validation on. Calling `InjectSecurityServices` twice in one process (test hosts,
+- `SecurityManagementOptions` keeps the MFA flag, the current-password flag and date, the throttling
+  flags and the authentication scheme in **static** properties, and each `new SecurityManagementOptions()`
+  turns MFA off, requires the current password again and turns throttling back on. Calling `InjectSecurityServices` twice in one process (test hosts,
   two registrations) keeps the last call's settings for everyone.
 
 ## Before production

@@ -132,7 +132,16 @@ app.UseAuthorization();
   lookup, so unknown accounts behave the same), `RecoverAccountValidation` 10 per 10 minutes, the MFA
   resend 2 per 10 minutes; beyond that they answer 429 with `Retry-After`. A code is deleted after 5 failed
   attempts, a user gets at most 10 failures per hour per code type, and at most 5 codes are issued per
-  5 minutes. Recovery codes have 8 digits, MFA codes 6. Clients should handle 429.
+  5 minutes. Recovery codes have 8 digits, MFA codes 6. Clients should handle 429; a browser client can
+  read `Retry-After` only if the host's CORS policy exposes it (`WithExposedHeaders(HeaderNames.RetryAfter)`).
+- `POST api/users/password` slows a user down after 5 wrong current passwords, with the same intervals as
+  `Logon` (counter per user id, separate from logon); a success clears it.
+- Protect a host's own code or recovery flow with the same limits: inject `AuthenticationRequestThrottle`
+  (`TryStartAccountRecovery`, `TryValidateAccountRecovery`, `RecordFailedAccountRecoveryValidation`,
+  `TryResendValidationCode`, the current-password methods) and `ValidationCodeAttemptLimiter`
+  (`BeginAttempt`, `RecordSuccess`, `RecordNewCode`). They are the singletons the library endpoints use,
+  so the budget is shared. When a `ThrottleDecision` is refused, call `Response.SetRetryAfter(decision)` and
+  answer 429. The README section "Protecting your own flows" has an example.
 - `UseLogonLockByClientAddress()` adds a 15-minute lock per user name and client address. Turn it on
   only when the API sees real client addresses: call `app.UseForwardedHeaders(...)` early, with
   `KnownIPNetworks` (`KnownNetworks` before .NET 10) or `KnownProxies` limited to the proxy and the right
@@ -157,9 +166,10 @@ app.UseAuthorization();
 | `UseMultiFactorAuthentication()` | Turns on MFA; you register the sender and validator yourself |
 | `UseMultiFactorAuthentication<TSender>()` | MFA with a code sender (`IAuthenticationValidationCodeSender<TUser>`); the library checks the stored code itself |
 | `UseMultiFactorAuthentication<TSender, TValidator>()` | MFA with a sender and a validator (`IAuthenticationValidationCodeValidator<TUser>`) |
-| `UseCurrentPasswordValidationOnPasswordChange()` | A password change through `POST api/users/password` requires the current password. It is the default |
-| `DisableCurrentPasswordValidationOnPasswordChange()` | Turns that validation off. Setting the static property before `InjectSecurityServices` has no effect |
-| `DisableAuthenticationThrottling()` | Turns off the request limits (429 + `Retry-After`) on `Logon`, `RecoverAccount`, `RecoverAccountValidation` and the MFA code resend. The per-code limits and the issuance cap stay on |
+| `UseCurrentPasswordValidationOnPasswordChange()` | A password change through `POST api/users/password` requires the current password. It is the default, and it clears a transition date |
+| `DisableCurrentPasswordValidationOnPasswordChange()` | Accepts a **missing** current password; one that is sent is still checked. Setting the static property before `InjectSecurityServices` has no effect |
+| `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)` | Accepts a missing current password until `date`, then answers 400. For clients that cannot be upgraded at once |
+| `DisableAuthenticationThrottling()` | Turns off the request limits (429 + `Retry-After`) on `Logon`, `RecoverAccount`, `RecoverAccountValidation`, the MFA code resend and the current-password check of `POST api/users/password`, including calls a host makes to the public throttle methods. The per-code limits, the issuance cap and the recovery-validation monitoring stay on |
 | `DisableLogonThrottling()` | Turns off only the `Logon` slowdown and the optional client-address lock; the other request limits stay on |
 | `UseLogonLockByClientAddress()` | Adds the 15-minute lock per user name and client address on `Logon`. Only for an API that sees real client addresses |
 | `UseCustomAuthenticationScheme(scheme)` | Changes the `AuthorizationType` returned in `LoginResult` (default `Bearer`) and the second scheme of `apicertificatepolicy`. It changes no `AddAuthorizationFor*` policy |
@@ -171,16 +181,16 @@ app.UseAuthorization();
 | `SetUserTokenRefresher<TService, TImpl>()` | Replaces `IUserTokenRefresher` |
 | `SetCurrentUserService<TService, TImpl>()` | Replaces `ICurrentUserService` |
 
-The MFA, current-password and scheme settings are **static** on `SecurityManagementOptions`. Each
-`new SecurityManagementOptions()` (so each `InjectSecurityServices` call) turns MFA off and
-current-password validation on. Call `InjectSecurityServices` once per process.
+The MFA, current-password, throttling and scheme settings are **static** on `SecurityManagementOptions`. Each
+`new SecurityManagementOptions()` (so each `InjectSecurityServices` call) turns MFA off, requires the
+current password again (no transition date) and turns throttling back on. Call `InjectSecurityServices` once per process.
 
 ## Password flows
 
 | Caller | Endpoint | Rule |
 |---|---|---|
 | Forced change after login (`UserPasswordSetup`) or account recovery (`UserRecovery`) | `POST api/Authentication/PasswordSetup` (MVC and Wolverine) | Only these two roles; a `RegularUser` gets 403. The token is single-use, consumed before the change (401 on replay or for an unknown or inactive user) |
-| Logged-in user (`RegularUser`) | `POST api/users/password` of a `BaseUserManagementController` subclass | `currentPassword` required by default; the target is the token's user |
+| Logged-in user (`RegularUser`) | `POST api/users/password` of a `BaseUserManagementController` subclass | `currentPassword` required by default and always checked when sent (404 when wrong, 429 after 5 failures, slowed down like `Logon`); the target is the token's user |
 | Recovery (`UserRecovery`) | `POST api/users/password` | No current password; single-use token |
 
 - A blank new password answers 400 on both endpoints.
@@ -194,6 +204,9 @@ current-password validation on. Call `InjectSecurityServices` once per process.
   (README, "Breaking changes: login").
 - Prefer the async service members (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`,
   `ChangePasswordFromRecoveryAsync`); the synchronous ones block on the token revocation.
+- `UserAuthenticator<TUser>` and `UserManagementService<TUser>` take an optional `ILogger<...>` of their own
+  type. A subclass should take `ILogger<MySubclass>` and pass it to the base constructor: `ILogger<T>` is
+  covariant, so it compiles, and Sonar S6672 stays quiet.
 
 ## Administrator user
 
