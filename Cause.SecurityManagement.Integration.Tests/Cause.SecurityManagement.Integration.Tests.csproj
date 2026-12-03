@@ -28,6 +28,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Cause.SecurityManagement.Core\Cause.SecurityManagement.Core.csproj" />
+    <ProjectReference Include="..\Cause.SecurityManagement\Cause.SecurityManagement.csproj" />
   </ItemGroup>
 
 </Project>
