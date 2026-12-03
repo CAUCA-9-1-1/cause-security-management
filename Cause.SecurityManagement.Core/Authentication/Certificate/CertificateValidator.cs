@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Models.Configuration;
@@ -54,7 +55,7 @@ namespace Cause.SecurityManagement.Core.Authentication.Certificate
             {
                 return;
             }
-            if (!configuration.CertificateIssuers.Any(issuer => sslClientIssuerDn.ToString().EndsWith(issuer)))
+            if (!configuration.CertificateIssuers.Any(issuer => sslClientIssuerDn.ToString().EndsWith(issuer, StringComparison.Ordinal)))
             {
                 var error = $"ssl_client_issuer-dn is not one of the allowed issuer.  Received issuer is '{sslClientIssuerDn.ToString()}'.";
                 logger.LogDebug("ssl_client_issuer-dn is not one of the allowed issuer.  Received issuer is '{SslClientIssuerDn}'.", sslClientIssuerDn.ToString());
