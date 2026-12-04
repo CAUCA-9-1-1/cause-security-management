@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Controllers.Management;
+using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using FluentValidation;
@@ -35,6 +36,36 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
                 ProblemDetailsFactory = new TestProblemDetailsFactory(),
             };
+        }
+
+        [Test]
+        public async Task HookRefusing_EveryAction_ShouldReturn403WithoutCallingTheService()
+        {
+            controller.Allowed = false;
+            var systemId = Guid.NewGuid();
+
+            var results = new ActionResult[]
+            {
+                (await controller.GetExternalSystemsAsync(CancellationToken.None)).Result,
+                (await controller.CreateExternalSystemAsync(new ExternalSystemCreationDto { Name = "Billing" }, CancellationToken.None)).Result,
+                (await controller.GenerateExternalSystemKeyAsync(systemId, CancellationToken.None)).Result,
+                await controller.DeactivateExternalSystemAsync(systemId, CancellationToken.None),
+            };
+
+            results.Should().OnlyContain(result => result is StatusCodeResult && ((StatusCodeResult)result).StatusCode == StatusCodes.Status403Forbidden);
+            controller.HookCalls.Should().Be(4);
+            service.ReceivedCalls().Should().BeEmpty();
+            await validator.DidNotReceive().ValidateAsync(Arg.Any<ExternalSystemCreationDto>(), Arg.Any<CancellationToken>());
+            controller.Response.Headers.CacheControl.ToString().Should().BeEmpty();
+        }
+
+        [Test]
+        public void Controller_ShouldRequireARegularUserOrAnAdministratorInAdditionToTheHostAttributes()
+        {
+            var attribute = typeof(BaseExternalSystemManagementController).GetCustomAttributes(typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute), true)
+                .Should().ContainSingle().Subject.Should().BeAssignableTo<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>().Subject;
+
+            attribute.Roles.Should().Be(SecurityRoles.User + "," + SecurityRoles.Administrator);
         }
 
         [Test]
@@ -165,7 +196,18 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
         private sealed class TestableExternalSystemManagementController(
             IExternalSystemManagementService externalSystemService,
             IValidator<ExternalSystemCreationDto> creationValidator)
-            : BaseExternalSystemManagementController(externalSystemService, creationValidator);
+            : BaseExternalSystemManagementController(externalSystemService, creationValidator)
+        {
+            public bool Allowed { get; set; } = true;
+
+            public int HookCalls { get; private set; }
+
+            protected override Task<bool> CanManageExternalSystemsAsync(CancellationToken cancellationToken)
+            {
+                HookCalls++;
+                return Task.FromResult(Allowed);
+            }
+        }
 
         private sealed class TestProblemDetailsFactory : ProblemDetailsFactory
         {

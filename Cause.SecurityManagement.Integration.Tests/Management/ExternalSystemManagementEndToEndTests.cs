@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,7 +32,22 @@ namespace Cause.SecurityManagement.Integration.Tests.Management;
 public class HostExternalSystemManagementController(
     IExternalSystemManagementService service,
     IValidator<ExternalSystemCreationDto> validator)
-    : BaseExternalSystemManagementController(service, validator);
+    : BaseExternalSystemManagementController(service, validator)
+{
+    protected override Task<bool> CanManageExternalSystemsAsync(CancellationToken cancellationToken)
+        => Task.FromResult(!HttpContext.Request.Headers.ContainsKey("X-Hook-Deny"));
+}
+
+/// <summary>A host that wrote only the hook, to prove the role requirement of the base controller stands alone.</summary>
+[Route("NoPermissionAttributeExternalSystemManagement")]
+public class HostWithoutPermissionAttributeExternalSystemManagementController(
+    IExternalSystemManagementService service,
+    IValidator<ExternalSystemCreationDto> validator)
+    : BaseExternalSystemManagementController(service, validator)
+{
+    protected override Task<bool> CanManageExternalSystemsAsync(CancellationToken cancellationToken)
+        => Task.FromResult(true);
+}
 
 /// <summary>
 /// Drives a host subclass of <see cref="BaseExternalSystemManagementController"/> that carries
@@ -83,12 +99,12 @@ public class ExternalSystemManagementEndToEndTests
         await context.DisposeAsync();
     }
 
-    private HttpClient CreateClient(Guid? callerId)
+    private HttpClient CreateClient(Guid? callerId, string role = SecurityRoles.User)
     {
         var client = host.GetTestServer().CreateClient();
         if (callerId != null)
         {
-            client.DefaultRequestHeaders.Add("X-Test-Role", SecurityRoles.User);
+            client.DefaultRequestHeaders.Add("X-Test-Role", role);
             client.DefaultRequestHeaders.Add("X-Test-Sid", callerId.Value.ToString());
         }
 
@@ -120,6 +136,70 @@ public class ExternalSystemManagementEndToEndTests
     {
         using var verificationContext = DatabaseFixture.CreateContext();
         return verificationContext.ExternalSystems.AsNoTracking().Single(system => system.Id == systemId);
+    }
+
+    [Test]
+    public async Task CallerWithThePermissionWhenTheHookRefuses_WhenCallingAnyAction_ShouldGet403AndChangeNothing()
+    {
+        var callerId = SeedCallerWithPermission();
+        using var client = CreateClient(callerId);
+        client.DefaultRequestHeaders.Add("X-Hook-Deny", "1");
+        var systemId = Guid.NewGuid();
+
+        var responses = new[]
+        {
+            await client.GetAsync("/ExternalSystemManagement"),
+            await client.PostAsJsonAsync("/ExternalSystemManagement", new ExternalSystemCreationDto { Name = "Hook refused system" }),
+            await client.PostAsync($"/ExternalSystemManagement/{systemId}/key", null),
+            await client.DeleteAsync($"/ExternalSystemManagement/{systemId}"),
+        };
+
+        responses.Should().OnlyContain(response => response.StatusCode == HttpStatusCode.Forbidden);
+        using var verificationContext = DatabaseFixture.CreateContext();
+        verificationContext.ExternalSystems.AsNoTracking().Any(system => system.Name == "Hook refused system").Should().BeFalse();
+    }
+
+    [TestCase(SecurityRoles.ExternalSystem)]
+    [TestCase(SecurityRoles.ApiCertificate)]
+    [TestCase(SecurityRoles.UserCreation)]
+    [TestCase(SecurityRoles.UserRecovery)]
+    [TestCase(SecurityRoles.UserPasswordSetup)]
+    [TestCase(SecurityRoles.UserLoginWithMultiFactor)]
+    public async Task NonHumanOrTemporaryCaller_WhenTheHostHasOnlyTheHook_ShouldGet403OnEveryAction(string role)
+    {
+        using var client = CreateClient(Guid.NewGuid(), role);
+        const string route = "/NoPermissionAttributeExternalSystemManagement";
+        var systemId = Guid.NewGuid();
+
+        var responses = new[]
+        {
+            await client.GetAsync(route),
+            await client.PostAsJsonAsync(route, new ExternalSystemCreationDto { Name = "Refused by role" }),
+            await client.PostAsync($"{route}/{systemId}/key", null),
+            await client.DeleteAsync($"{route}/{systemId}"),
+        };
+
+        responses.Should().OnlyContain(response => response.StatusCode == HttpStatusCode.Forbidden);
+    }
+
+    [Test]
+    public async Task RegularUser_WhenTheHostHasOnlyTheHookAndItAccepts_ShouldReachTheEndpoints()
+    {
+        using var client = CreateClient(Guid.NewGuid());
+
+        var response = await client.GetAsync("/NoPermissionAttributeExternalSystemManagement");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Test]
+    public async Task ExternalSystemCaller_EvenWithTheSidOfAUserHoldingThePermission_ShouldGet403()
+    {
+        using var client = CreateClient(SeedCallerWithPermission(), SecurityRoles.ExternalSystem);
+
+        var response = await client.GetAsync("/ExternalSystemManagement");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Test]
