@@ -46,7 +46,7 @@ public static class ServiceCollectionExtensions
     {
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton(Options.Create(managementOptions.PasswordRules));
-        services.TryAddSingleton<IStoredSecretFormatPolicy, StoredSecretFormatPolicy>();
+        services.TryAddSingleton<IStoredSecretFormatPolicy>(provider => new StoredSecretFormatPolicy(provider.GetRequiredService<TimeProvider>(), managementOptions.StoredSecretUpgradeDelayedUntil));
         services.TryAddSingleton<IPasswordHashService, PasswordHashService>();
         services.TryAddSingleton<IPasswordRuleValidator, PasswordRuleValidator>();
         return services;

@@ -16,6 +16,7 @@ using NSubstitute.ExceptionExtensions;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Models.Configuration;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -298,6 +299,22 @@ namespace Cause.SecurityManagement.Tests.Services
 
             row.AccessToken.Should().Be("new-access");
             row.RefreshToken.Should().Be("clear-refresh");
+        }
+
+        [Test]
+        public async Task SessionDeletedBeforeTheSave_WhenRefreshing_ShouldBeRefusedAsAnInvalidSession()
+        {
+            var systemId = Guid.NewGuid();
+            var row = new ExternalSystemToken { IdExternalSystem = systemId, AccessToken = "old-access", RefreshToken = "clear-refresh" };
+            reader.GetSidFromExpiredToken("old-access").Returns(systemId.ToString());
+            repository.GetCurrentTokenAsync(systemId, "clear-refresh", Arg.Any<CancellationToken>()).Returns(row);
+            repository.GetByIdAsync(systemId, Arg.Any<CancellationToken>()).Returns(new ExternalSystem { Id = systemId, Name = "asdf" });
+            repository.SaveChangesAsync(Arg.Any<CancellationToken>()).ThrowsAsync(new DbUpdateConcurrencyException("The row was deleted."));
+
+            var act = () => service.RefreshAccessTokenAsync("old-access", "clear-refresh");
+
+            (await act.Should().ThrowAsync<InvalidTokenUserException>())
+                .WithInnerException<DbUpdateConcurrencyException>();
         }
 
         private sealed class CapturingLogger<T> : ILogger<T>

@@ -37,6 +37,7 @@ public abstract class IntegrationTestBase
     protected TestCurrentUserService CurrentUserService { get; private set; } = null!;
     protected TestValidationCodeSender ValidationCodeSender { get; private set; } = null!;
     protected IServiceProvider ServiceProvider { get; private set; } = null!;
+    protected DelayableStoredSecretFormatPolicy StoredSecretFormatPolicy { get; private set; } = null!;
     private IServiceScope _scope = null!;
 
     protected static readonly SecurityConfiguration TestConfiguration = new()
@@ -56,6 +57,7 @@ public abstract class IntegrationTestBase
         Context = DatabaseFixture.CreateContext();
         CurrentUserService = new TestCurrentUserService();
         ValidationCodeSender = new TestValidationCodeSender();
+        StoredSecretFormatPolicy = new DelayableStoredSecretFormatPolicy();
 
         var services = new ServiceCollection();
         ConfigureServices(services);
@@ -101,6 +103,8 @@ public abstract class IntegrationTestBase
         // Wire up all security services (uses InjectSecurityServices internally)
         services.InjectSecurityServices<TestUser>(opts =>
             opts.UseMultiFactorAuthentication<TestValidationCodeSender>());
+
+        services.Replace(ServiceDescriptor.Singleton<IStoredSecretFormatPolicy>(StoredSecretFormatPolicy));
 
         services.Replace(ServiceDescriptor.Singleton<IPasswordHashService>(provider => new PasswordHashService(
             provider.GetRequiredService<IStoredSecretFormatPolicy>(),

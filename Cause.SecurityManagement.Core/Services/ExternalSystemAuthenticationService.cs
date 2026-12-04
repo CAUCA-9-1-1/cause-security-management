@@ -6,6 +6,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -53,7 +54,14 @@ namespace Cause.SecurityManagement.Core.Services
 
             var newAccessToken = generator.GenerateAccessToken(externalSystem.Id.ToString(), externalSystem.Name, SecurityRoles.ExternalSystem);
             StoreTokenValues(externalSystemToken, newAccessToken, refreshToken);
-            await repository.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await repository.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException exception)
+            {
+                throw new InvalidTokenUserException(token, refreshToken, externalSystemId.ToString(), exception);
+            }
 
             return newAccessToken;
         }
@@ -124,8 +132,6 @@ namespace Cause.SecurityManagement.Core.Services
         {
             if (storedSecretFormatPolicy.WritesNewFormats && !StoredSecret.IsHashed(externalSystem.ApiKey))
             {
-                // Conditional on the key that was read: a key replaced by a management call in the meantime is not
-                // overwritten, and the login still succeeds.
                 await repository.UpdateApiKeyAsync(externalSystem.Id, externalSystem.ApiKey, StoredSecret.Hash(presentedApiKey), cancellationToken);
             }
         }

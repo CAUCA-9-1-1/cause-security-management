@@ -8,8 +8,10 @@ using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Tests.Services;
@@ -182,6 +184,17 @@ public class UserTokenRefresherSessionTests
 
         someUserToken.AccessToken.Should().Be(NewAccessToken);
         someUserToken.RefreshToken.Should().Be(SomeRefreshToken);
+    }
+
+    [Test]
+    public async Task SessionDeletedBeforeTheSave_WhenRefreshing_IsRefusedAsAnInvalidSession()
+    {
+        repository.SaveChangesAsync(Arg.Any<CancellationToken>()).ThrowsAsync(new DbUpdateConcurrencyException("The row was deleted."));
+
+        var act = () => CreateRefresher().GetNewAccessTokenAsync(SomeAccessToken, SomeRefreshToken);
+
+        (await act.Should().ThrowAsync<InvalidTokenUserException>())
+            .WithInnerException<DbUpdateConcurrencyException>();
     }
 
     [Test]

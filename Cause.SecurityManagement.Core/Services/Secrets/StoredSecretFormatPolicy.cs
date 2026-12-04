@@ -3,19 +3,13 @@ using System;
 namespace Cause.SecurityManagement.Core.Services.Secrets;
 
 /// <summary>
-/// Default <see cref="IStoredSecretFormatPolicy"/>: reads the date set with
-/// <see cref="SecurityManagementOptions.DelayStoredSecretUpgradeUntil"/>.
+/// Default <see cref="IStoredSecretFormatPolicy"/>: writes the previous formats until the date set with
+/// <see cref="SecurityManagementOptions.DelayStoredSecretUpgradeUntil"/>, and the current ones from then on.
 /// </summary>
 /// <param name="timeProvider">The clock.</param>
-public class StoredSecretFormatPolicy(TimeProvider timeProvider) : IStoredSecretFormatPolicy
+/// <param name="upgradeDelayedUntil">The first time at which the current formats are written; <c>null</c> writes them immediately.</param>
+public class StoredSecretFormatPolicy(TimeProvider timeProvider, DateTimeOffset? upgradeDelayedUntil = null) : IStoredSecretFormatPolicy
 {
     /// <inheritdoc />
-    public bool WritesNewFormats
-    {
-        get
-        {
-            var delayedUntil = SecurityManagementOptions.StoredSecretUpgradeDelayedUntil;
-            return delayedUntil == null || timeProvider.GetUtcNow() >= delayedUntil;
-        }
-    }
+    public bool WritesNewFormats => upgradeDelayedUntil == null || timeProvider.GetUtcNow() >= upgradeDelayedUntil;
 }

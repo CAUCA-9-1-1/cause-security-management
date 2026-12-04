@@ -58,10 +58,10 @@ namespace Cause.SecurityManagement.Core.Services
             UpdateUserPermission(user);
             await UpdatePasswordAsync(user, true, cancellationToken).ConfigureAwait(false);
 
+            await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (passwordWasSupplied || !user.IsActive)
                 await userRepository.RemoveAllTokensAsync(user.Id, cancellationToken).ConfigureAwait(false);
 
-            await userRepository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             if (user.IsActive)
             {
                 emailSender?.SendEmailForModifiedUser(user.Email);

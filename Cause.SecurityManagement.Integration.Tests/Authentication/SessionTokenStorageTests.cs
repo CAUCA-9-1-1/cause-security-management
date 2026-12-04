@@ -43,9 +43,9 @@ public partial class SessionTokenStorageTests : IntegrationTestBase
         await base.TearDownAsync();
     }
 
-    private static void DelayStoredSecretUpgrade()
+    private void DelayStoredSecretUpgrade()
     {
-        new SecurityManagementOptions().DelayStoredSecretUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
+        StoredSecretFormatPolicy.DelayUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
     }
 
     private static List<UserToken> ReadStoredTokens(Guid userId)

@@ -34,7 +34,7 @@ public class ExternalSystemRefreshEndpoint
         }
         catch (InvalidTokenUserException exception)
         {
-            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system. External system id: {ExternalSystemId}.", exception.UserId);
+            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system, or session ended. External system id: {ExternalSystemId}.", exception.UserId);
             httpContext.Response.Headers.Append("Token-Invalid", "true");
         }
         catch (SecurityTokenExpiredException)

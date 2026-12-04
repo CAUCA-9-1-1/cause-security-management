@@ -552,7 +552,7 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldRevokeAllTokensOfTheUser()
+        public async Task AdministratorSupplyingPassword_WhenUpdatingUser_ShouldSaveThenRevokeAllTokensOfTheUser()
         {
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Temporary-Passw0rd-1", IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
@@ -563,6 +563,11 @@ namespace Cause.SecurityManagement.Tests.Services
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
+            Received.InOrder(() =>
+            {
+                userRepository.SaveChangesAsync(Arg.Any<CancellationToken>());
+                userRepository.RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
+            });
         }
 
         [TestCase(null)]
@@ -597,7 +602,7 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
-        public async Task SavedUserEndingInactive_WhenUpdatingUser_ShouldRevokeAllTokensOfTheUser()
+        public async Task SavedUserEndingInactive_WhenUpdatingUser_ShouldSaveThenRevokeAllTokensOfTheUser()
         {
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = null, IsActive = false };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
@@ -609,6 +614,11 @@ namespace Cause.SecurityManagement.Tests.Services
 
             result.Should().BeTrue();
             await userRepository.Received(1).RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
+            Received.InOrder(() =>
+            {
+                userRepository.SaveChangesAsync(Arg.Any<CancellationToken>());
+                userRepository.RemoveAllTokensAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>());
+            });
         }
 
         [Test]

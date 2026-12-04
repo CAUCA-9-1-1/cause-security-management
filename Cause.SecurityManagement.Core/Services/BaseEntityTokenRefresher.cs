@@ -2,6 +2,7 @@ using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services.Secrets;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using System.Threading;
@@ -47,7 +48,8 @@ public abstract class BaseEntityTokenRefresher<TEntity, TEntityToken>(
     /// <returns>The new access token.</returns>
     /// <exception cref="InvalidTokenUserException">
     /// The entity is unknown or inactive, must reset its password, lacks the permission required to log in, the
-    /// session has a temporary role, or <see cref="CanRefreshToken"/> refused it.
+    /// session has a temporary role, <see cref="CanRefreshToken"/> refused it, or the session ended while it was
+    /// refreshed.
     /// </exception>
     /// <exception cref="Microsoft.IdentityModel.Tokens.SecurityTokenException">The tokens are blank, unknown or expired.</exception>
     public async Task<string> GetNewAccessTokenAsync(string token, string refreshToken, CancellationToken cancellationToken = default)
@@ -61,7 +63,7 @@ public abstract class BaseEntityTokenRefresher<TEntity, TEntityToken>(
         await ThrowExceptionWhenWeCantGenerateNewTokenAsync(token, refreshToken, entityId, entity, entityToken, cancellationToken);
         await SetEntityTokenDeviceIdWhenNotSetAsync(entityToken, entityId);
 
-        return await GenerateNewAccessTokenAsync(entity, entityToken, refreshToken, cancellationToken);
+        return await GenerateNewAccessTokenAsync(entity, entityToken, token, refreshToken, cancellationToken);
     }
 
     /// <summary>
@@ -108,12 +110,19 @@ public abstract class BaseEntityTokenRefresher<TEntity, TEntityToken>(
     /// <returns><c>false</c> to refuse the refresh.</returns>
     protected virtual Task<bool> HasRequiredPermissionForLoginAsync(TEntity entity, CancellationToken cancellationToken) => Task.FromResult(true);
 
-    private async Task<string> GenerateNewAccessTokenAsync(TEntity entity, TEntityToken entityToken, string presentedRefreshToken, CancellationToken cancellationToken)
+    private async Task<string> GenerateNewAccessTokenAsync(TEntity entity, TEntityToken entityToken, string presentedAccessToken, string presentedRefreshToken, CancellationToken cancellationToken)
     {
         var newAccessToken = generator.GenerateAccessToken(entity.Id.ToString(), entity.UserName, SecurityRoles.User, AdditionalClaimsGenerator.GetCustomClaims(entityToken.SpecificDeviceId));
         StoreTokenValues(entityToken, newAccessToken, presentedRefreshToken);
         SetIssuerWhenNotAlreadySet(entityToken);
-        await tokenRepository.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await tokenRepository.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException exception)
+        {
+            throw new InvalidTokenUserException(presentedAccessToken, presentedRefreshToken, entity.Id.ToString(), exception);
+        }
         return newAccessToken;
     }
 
