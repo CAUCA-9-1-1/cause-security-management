@@ -7,7 +7,7 @@ and passes the request `CancellationToken` down to EF Core.
 
 `InjectSecurityServices<TUser>()` registers the services they need: `IGroupManagementApiService`,
 `IUserSearchService`, `IPermissionCatalogService`, `IUserPermissionDetailReader`,
-`IUserNameAvailabilityReader`, `IValidator<GroupDto>`.
+`IUserNameAvailabilityReader`, `IExternalSystemManagementService`, `IValidator<GroupDto>`, `IValidator<ExternalSystemCreationDto>`.
 
 ## Two gates, both the host's job
 
@@ -49,6 +49,7 @@ The base routes are `GroupManagement`, `UserSearch`, `PermissionManagement`, `Us
 | `BasePermissionManagementController(IPermissionCatalogService)` | `PermissionManagement`: assignable permission catalog | A subclass with a permission attribute |
 | `BaseUserEditionController<TUser, TUserForEdition>(IUserNameAvailabilityReader, IValidator<TUserForEdition>)` | `UserEdition`: `GET {userId}`, `POST` (create when `Id` is empty, update otherwise), `GET username-available` | `CanEditUserAsync`, `CanGrantGroupsAsync`, `ReadForEditionAsync`, `WriteForEditionAsync`, and the validator |
 | `BaseUserPermissionDetailsController(IUserPermissionDetailReader)` | `UserPermissionDetails`: `GET user/{userId}` | `CanViewPermissionsForUserAsync` |
+| `BaseExternalSystemManagementController(IExternalSystemManagementService, IValidator<ExternalSystemCreationDto>)` | `ExternalSystemManagement`: `GET`, `POST` (create a token system), `POST {externalSystemId}/key`, `DELETE {externalSystemId}` | `CanManageExternalSystemsAsync` (abstract, fail-closed) and a permission attribute on the subclass |
 | `BaseGroupListController` | OData `odata/GroupList` (subclass named `GroupListController`) | A permission attribute, `Get()` returning `IQueryable<GroupListItem>`, plus every OData concern |
 | `BaseUserListController<TUserListItem>` | OData `odata/UserList` (subclass named `UserListController`) | A permission attribute, `Get()` returning the host's row type, **filtered to the users the caller may see**, plus every OData concern |
 
@@ -136,6 +137,43 @@ none of them.
 - Names are unique on save but not by a database index. Groups that already share a name must be
   renamed before one of them can be saved again.
 
+### External systems
+
+```csharp
+[Route("api/[Controller]")]
+[UserWithPermission(Permissions.CanManageExternalSystems)]
+public class ExternalSystemManagementController(
+    IExternalSystemManagementService service,
+    IValidator<ExternalSystemCreationDto> validator,
+    IExternalSystemScope scope)
+    : BaseExternalSystemManagementController(service, validator)
+{
+    protected override Task<bool> CanManageExternalSystemsAsync(CancellationToken cancellationToken)
+        => scope.CanManageExternalSystemsAsync(cancellationToken);
+}
+```
+
+`Permissions.CanManageExternalSystems` and `IExternalSystemScope` are host types.
+
+| Request | Success | Errors |
+|---|---|---|
+| `GET` | 200 list of `ExternalSystemDto`, no key | 401, 403 |
+| `POST` body `{ name }` | 201 `ExternalSystemKeyDto` (`Id`, `Name`, `ApiKey`), `Cache-Control: no-store` | 400 name missing or over 50 characters; 409 `externalSystems.name.alreadyUsed`; 401; 403 |
+| `POST {externalSystemId}/key` | 200 `ExternalSystemKeyDto`, `no-store` | 404; 409 `externalSystems.key.certificateSystem` or `externalSystems.key.inactiveSystem`; 401; 403 |
+| `DELETE {externalSystemId}` | 204, also when already inactive | 404; 401; 403 |
+
+- The class carries `[AuthorizeForUserAndAdministratorRoles]`, combined (AND) with the host attribute:
+  external-system, console-certificate and temporary-role callers always get 403. Every action asks
+  `CanManageExternalSystemsAsync` first (403 on `false`); a host with no rule beyond its permission
+  attribute returns an explicit `true`. Without a permission attribute, every regular user or
+  administrator the hook accepts reaches the endpoints. An override that skips `base` skips the hook.
+- The key is 32 random bytes in base64url, returned once, never readable again (stored as `sha256:` +
+  hex once the upgrade date has passed). Only token systems get a key; a certificate system can be listed
+  and deactivated. A new key or a deactivation deletes the system's sessions after the save; an access
+  token already issued lives until it expires.
+- Names are unique (trimmed, case-insensitive) by a check, not by an index. Actions are logged with the
+  caller and the system id, never the key. The Wolverine package has no equivalent.
+
 ## OData feeds
 
 The library references no OData package. The host owns `[EnableQuery]`, the EDM and `AddOData`:
@@ -165,7 +203,7 @@ with `ToView(...)`. Normalising in C# breaks server-side filtering.
 ## `BaseUserManagementController` — self-service actions only
 
 `BaseUserManagementController<TService, TUser>(TService)` (namespace `Cause.SecurityManagement.Controllers`,
-route `api/users`) keeps four synchronous actions: `DELETE {userId}`, `POST password`,
+route `api/users`) keeps four async actions (`Task<ActionResult>`): `DELETE {userId}`, `POST password`,
 `POST UserNameAlreadyExist` and `POST EmailIsAlreadyInUse`. Its constructor takes only the service.
 
 ```csharp
@@ -182,7 +220,7 @@ public class UserManagementController(IUserManagementService<User> service, IUse
   the caller's token; the `Id` in the body is ignored. A `RegularUser` must send `currentPassword`
   (400 otherwise) unless the host accepts a missing one (`DisableCurrentPasswordValidationOnPasswordChange()`
   or `AllowMissingCurrentPasswordOnPasswordChangeUntil(date)`). A `currentPassword` that is sent is always
-  checked: 404 when wrong, and after 5 failures the user is slowed down like `Logon` (429 + `Retry-After`).
+  checked: 404 when wrong, 400 when the new password does not meet the password rules (key `Password`), and after 5 failures the user is slowed down like `Logon` (429 + `Retry-After`).
   A `UserRecovery` caller needs no current password, but its token is single-use (401 on replay).
 - In 10.x, a subclass silently exposed the inherited actions (`POST` to create or update a user,
   `GET` list, `GET {userId}`, groups, permissions). When upgrading, check what your subclass used to publish and whether a client relied on it.

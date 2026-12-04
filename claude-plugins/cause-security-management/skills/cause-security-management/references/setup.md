@@ -31,13 +31,13 @@ Wolverine HTTP, read this file for the configuration and the DbContext, then [wo
 |---|---|---|
 | `Issuer`, `PackageName`, `SecretKey` | — | Issuer, audience and signing key of the library's own JWT |
 | `PreviousSecretKey`, `AllowTokenRefreshWithPreviousSecretKey` | `null`, `false` | Key rotation: accept a refresh signed with the old key |
-| `AccessTokenLifeTimeInMinutes` | 60 | Access token lifetime |
-| `RefreshTokenLifeTimeInMinutes` | 540 | Refresh token lifetime |
+| `AccessTokenLifeTimeInMinutes` | 15 (60 before 11.2) | Access token lifetime |
+| `RefreshTokenLifeTimeInMinutes` | 540 (9 hours) | Refresh token lifetime |
 | `TemporaryAccessTokenLifeTimeInMinutes` | 5 | Token with a temporary role (MFA, recovery, password setup). Password setup and recovery tokens are also single-use |
 | `RefreshTokenCanExpire` | `true` | `false` makes refresh tokens permanent |
 | `RequiredPermissionForLogin` | `null` | Permission tag a user needs to log in |
 | `RequiredPermissionForAllGroupsAccess` | `null` | Read by `IUserGroupPermissionService` (used by `UserManagementService.UpdateUserGroup`): a user without this tag reaches only groups marked `AssignableByAllUsers`. **Empty or missing grants all-groups access to nobody.** The management controllers ignore it; enforce the rule in their hooks |
-| `CertificateIssuers` | — | Accepted suffixes of the `ssl-client-issuer-dn` header for certificate authentication. **Empty or missing accepts any issuer** |
+| `CertificateIssuers` | — | Accepted suffixes of the `ssl-client-issuer-dn` header for certificate authentication, compared with `StringComparison.Ordinal` (case-sensitive) since 11.2. **Empty or missing accepts any issuer** |
 | `MinimalVersion`, `LatestVersion` | — | Mobile client version checks (`VersionValidator` endpoints), semantic versions |
 
 `KeycloakConfiguration`: `Url`, `Realm`, `ClientId`, `Resource` (also the audience),
@@ -173,10 +173,13 @@ app.UseAuthorization();
 | `DisableLogonThrottling()` | Turns off only the `Logon` slowdown and the optional client-address lock; the other request limits stay on |
 | `UseLogonLockByClientAddress()` | Adds the 15-minute lock per user name and client address on `Logon`. Only for an API that sees real client addresses |
 | `UseCustomAuthenticationScheme(scheme)` | Changes the `AuthorizationType` returned in `LoginResult` (default `Bearer`) and the second scheme of `apicertificatepolicy`. It changes no `AddAuthorizationFor*` policy |
+| `DelayStoredSecretUpgradeUntil(date)` | Before `date`, still writes the 11.1 formats (HMAC passwords with no rehash at login, clear token rows, clear generated API keys); from `date`, writes the new ones with no redeployment. Both formats are always read. The date belongs to this registration and is read from `TimeProvider.System`. Without it the new formats are written at once. Recommended: one to two weeks after the production deployment. Every API sharing the same tables must run 11.2 before the date |
+| `ConfigurePasswordRules(rules => ...)` | Changes the rules of a new password (`MinimumLength` 13, `RequireDigit`, `RequireLowercase`, `RequireUppercase`, `RequireSpecialCharacter`, `SpecialCharacters`) |
+| `DisablePasswordRules()` | Accepts any new password |
 | `SendEmailWhenUserAreBeingModified<T>()` | `IEmailForUserModificationSender` |
 | `ManageDeviceWhenCreatingRegularUser<T>()` | `IDeviceManager` |
 | `SetUserAdditionalInformationProvider<TUser, T>()` | Adds application claims to the token (`IUserAdditionalInformationProvider<TUser>`) |
-| `SetCustomUserManagementService<TUser, TService, TImpl>()` | Replaces `IUserManagementService<TUser>`. `POST api/users/password` calls `ChangeOwnPasswordAsync` and `ChangePasswordFromRecoveryAsync`: override those, not the synchronous `ChangePassword` |
+| `SetCustomUserManagementService<TUser, TService, TImpl>()` | Replaces `IUserManagementService<TUser>`. `POST api/users/password` calls `ChangeOwnPasswordAsync` and `ChangePasswordFromRecoveryAsync`: override those (the synchronous `ChangePassword` no longer exists) |
 | `SetUserAuthenticationService<TService, TImpl>()` | Replaces `IUserAuthenticator` |
 | `SetUserTokenRefresher<TService, TImpl>()` | Replaces `IUserTokenRefresher` |
 | `SetCurrentUserService<TService, TImpl>()` | Replaces `ICurrentUserService` |
@@ -194,7 +197,7 @@ current password again (no transition date) and turns throttling back on. Call `
 | Recovery (`UserRecovery`) | `POST api/users/password` | No current password; single-use token |
 
 - A blank new password answers 400 on both endpoints.
-- Every change (both endpoints, recovery, an administrator reset through `UpdateUser`) removes the
+- Every change (both endpoints, recovery, an administrator reset through `UpdateUserAsync`) removes the
   user's refresh tokens for every issuer before saving, so other sessions end when their access token
   expires. Only a `RegularUser` changing their own password keeps the current session.
 - After a successful change, `IEmailForUserModificationSender.SendEmailForModifiedPassword` is called
@@ -202,15 +205,32 @@ current password again (no transition date) and turns throttling back on. Call `
 - Login always hashes the submitted password. Users flagged `PasswordMustBeResetAfterLogin` whose
   `Password` column still holds clear text can no longer log in: hash those rows before upgrading
   (README, "Breaking changes: login").
-- Prefer the async service members (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`,
-  `ChangePasswordFromRecoveryAsync`); the synchronous ones block on the token revocation.
+- Storage: PBKDF2-SHA512, 210,000 iterations, via `IPasswordHashService` (`HashAsync`, `VerifyAsync`,
+  `VerifyAgainstDummyAsync`). The 11.1 format (HMAC-SHA256 hex keyed by `PackageName`) still verifies and
+  is replaced at that login (`SuccessRehashNeeded`), unless `DelayStoredSecretUpgradeUntil` is in the
+  future. An empty stored value never verifies. `PasswordGenerator` is obsolete: a host that hashed or
+  compared passwords itself moves to `IPasswordHashService`. A custom `IAuthenticableEntityRepository<T>`
+  must look the entity up with `GetActiveEntitiesByUserNameAsync` and implement `UpdatePasswordHashAsync`.
+- Rules: a new password (password setup, change, recovery, administrator save through `UserEdition`) must
+  have 13 characters, an ASCII digit, a lower-case and an upper-case letter, and a special character from
+  ``!@#$%^&*()_+-=[]{};':"\|,.<>/?``. Otherwise 400 with `ValidationProblemDetails` values that are
+  translation keys (`password.minimumLength`, `password.digit`, `password.lowercase`,
+  `password.uppercase`, `password.specialCharacter`) under `NewPassword` (`PasswordSetup`), `Password`
+  (`POST api/users/password`) or `Login.Password` (`UserEdition`). The services throw
+  `PasswordRulesNotMetException`; `IPasswordRuleValidator.GetUnmetRules` checks a host flow. Existing
+  passwords are never re-checked; front ends with weaker checks get the 400 until updated.
+- Login costs one PBKDF2 computation (about 80 ms of one core). The library's slowdown is per user name:
+  rate-limit `POST api/Authentication/Logon` per client address at the ingress for an internet-facing host.
+- All service members are async with a `CancellationToken` (`ChangePasswordAsync`,
+  `ChangeOwnPasswordAsync`, `ChangePasswordFromRecoveryAsync`, `UpdateUserAsync`, `DeactivateUserAsync`);
+  the synchronous ones were removed in 11.2.
 - `UserAuthenticator<TUser>` and `UserManagementService<TUser>` take an optional `ILogger<...>` of their own
   type. A subclass should take `ILogger<MySubclass>` and pass it to the base constructor: `ILogger<T>` is
   covariant, so it compiles, and Sonar S6672 stays quiet.
 
 ## Administrator user
 
-`IAdministratorUserGenerator.EnsureAdminIsCreated()` creates the internal user `admin` when it is
+`IAdministratorUserGenerator.EnsureAdminIsCreatedAsync()` creates the internal user `admin` when it is
 missing, with a **password hardcoded in the library** and therefore known to anyone who reads its
 source. The account is created with `PasswordMustBeResetAfterLogin = true`: its first login only gets
 a `UserPasswordSetup` token, and the password must be changed through `PasswordSetup`. An `admin` that
@@ -221,8 +241,8 @@ from a scope after the application is built, never through `services.BuildServic
 `ConfigureServices` (that builds a second container).
 
 ```csharp
-using (var scope = app.Services.CreateScope())
-    scope.ServiceProvider.GetRequiredService<IAdministratorUserGenerator>().EnsureAdminIsCreated();
+await using (var scope = app.Services.CreateAsyncScope())
+    await scope.ServiceProvider.GetRequiredService<IAdministratorUserGenerator>().EnsureAdminIsCreatedAsync();
 ```
 
 ## Custom authentication source
@@ -239,8 +259,11 @@ public class DeviceAuthenticationController(
     : BaseAuthenticationController(authenticator, tokenRefresher, logger);
 ```
 
-It inherits `Logon`, `Refresh`, `State`, `RecoverAccount`, `RecoverAccountValidation`,
-`PasswordSetup` and the MFA `validationCode` routes.
+It inherits `Logon`, `Refresh`, `State`, `Logout`, `RecoverAccount`, `RecoverAccountValidation`,
+`PasswordSetup` and the MFA `validationCode` routes. `Logout` calls `IEntityTokenRefresher.EndSessionAsync`
+and the repository's `RemoveSessionAsync`, which a custom refresher and token repository must implement
+along with `RemoveExpiredTokensAsync`. Token rows may be stored hashed: look them up with
+`WhereStoredSecretMatches` and confirm with `StoredSecret.Matches`.
 
 An authenticator deriving from `BaseAuthenticator<TEntity, TEntityToken>` must implement two abstract
 hooks around `ChangePasswordAsync`: `OnPasswordChangingAsync` runs before the new password is saved
@@ -255,9 +278,10 @@ public class DeviceAuthenticator(
     IAuthenticableEntityRepository<Device> repository,
     IAuthenticationMultiFactorHandler<Device> multiFactorHandler,
     IEntityTokenGenerator<DeviceToken> tokenGenerator,
-    IOptions<SecurityConfiguration> configuration,
+    IPasswordHashService passwordHashService,
+    IPasswordRuleValidator passwordRuleValidator,
     IDeviceTokenStore tokens)
-    : BaseAuthenticator<Device, DeviceToken>(currentUserService, repository, multiFactorHandler, tokenGenerator, configuration),
+    : BaseAuthenticator<Device, DeviceToken>(currentUserService, repository, multiFactorHandler, tokenGenerator, passwordHashService, passwordRuleValidator),
       IDeviceAuthenticator
 {
     protected override Task OnPasswordChangingAsync(Device entity, CancellationToken cancellationToken)

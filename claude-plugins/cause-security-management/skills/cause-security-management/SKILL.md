@@ -5,19 +5,20 @@ description: >
   (net10.0 and net11.0): JWT login for internal users, Keycloak, console and external-system
   certificates, fallback authorization policies, the permission gate
   ([AdministratorOrUserWithPermission], [UserWithPermission]), and the user, group and permission
-  management controllers. Use it whenever code references a Cause.SecurityManagement package, calls
+  and external-system management controllers, password hashing and rules, sessions and logout. Use it whenever code references a Cause.SecurityManagement package, calls
   InjectSecurityServices, AddTokenAuthentication, AddAuthorizationFor*, AddPermissionBasedAuthorization
   or AddSecurityManagementHandlers, subclasses BaseSecurityContext, BaseAuthenticator or a library
   Base*Controller, or when someone asks to secure, protect or restrict an endpoint by permission in a Cauca API — even if
   the library is not named. Triggers: "sécuriser un endpoint", "ajouter une permission",
   "UserWithPermission", "Keycloak", "certificat console", "système externe", "403 inattendu",
-  "gestion des usagers", "Cause.SecurityManagement".
+  "gestion des usagers", "clé d'API", "logout", "hash mot de passe", "règles de mot de passe",
+  "Cause.SecurityManagement".
 ---
 
 # Cause.SecurityManagement
 
-Packages 11.1.1, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
-(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.1.1 source on 2026-12-02.
+Packages 11.2, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
+(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.2 source on 2026-12-03.
 
 | Package | Content | Published |
 |---|---|---|
@@ -27,9 +28,13 @@ Packages 11.1.1, `net10.0` and `net11.0`. Source: the `cause-security-management
 | `Cause.SecurityManagement.Wolverine.ExternalSystem` | Wolverine endpoints for external-system logon/refresh, plus `GET /api/Me` | yes |
 | `Cause.SecurityManagement.Wolverine` | Full Wolverine endpoints and sagas | **no** — `IsPackable=false`, `10.2.0-experimental5` |
 
-The repository README is partly stale. Where it disagrees with this skill, the source wins: for
-example `InjectSecurityServices` takes one type argument, the default access token lasts 60 minutes
-and the refresh token 540, and `AllowRefreshWithExpiredToken` no longer exists.
+The repository README can lag the source. Where it disagrees with this skill, the source wins: for
+example `InjectSecurityServices` takes one type argument (some README examples show two) and
+`AllowRefreshWithExpiredToken` no longer exists. The default access token lasts 15 minutes (60 before
+11.2) and the refresh token 540.
+
+When a host is moving from 11.1, read the README section "Upgrading to 11.2": it lists every
+compile break, the rollout date and the ship-together rule.
 
 A typical host combines `AddTokenAuthentication`, a `FallbackPolicy` built by hand with
 `AddAuthorizationCore` and `AddPermissionBasedAuthorization`, all registered from one security
@@ -53,7 +58,7 @@ or review.
 **Setup**
 - `BaseSecurityContext.OnModelCreating` does not apply the library's EF mappings. Call
   `AddSecurityManagementMappings(modelBuilder)` in your override.
-- `EnsureAdminIsCreated()` seeds user `admin` with a password hardcoded in the library, flagged
+- `EnsureAdminIsCreatedAsync()` seeds user `admin` with a password hardcoded in the library, flagged
   `PasswordMustBeResetAfterLogin` so it must be changed at first login. An `admin` that already exists
   is left untouched, flag included: check older seeded accounts yourself.
 - Rely on an `AddAuthorizationFor*` `FallbackPolicy` for "authenticated by default". Do not add the
@@ -106,6 +111,11 @@ or review.
   Wolverine management endpoint, `/UserSearch` and `/PermissionManagement` included.
 - An empty `RequiredPermissionForAllGroupsAccess` grants all-groups access to nobody. Configure it
   wherever all-groups access is expected.
+- `BaseExternalSystemManagementController` (route `ExternalSystemManagement`: list, create a token
+  system, new key, deactivate) is abstract with a fail-closed hook `CanManageExternalSystemsAsync` that
+  the host must implement. Put the host's own permission attribute on the subclass too. Only
+  `RegularUser` and `Administrator` reach it; external-system and console callers always get 403. A
+  key is returned once, never readable again.
 
 **Passwords**
 - `PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery` tokens, once each. A logged-in user
@@ -123,6 +133,31 @@ or review.
 - A host `BaseAuthenticator` subclass must implement `OnPasswordChangingAsync` and
   `OnPasswordChangedAsync`. Login compares hashed passwords only: hash any clear-text `Password` rows
   before upgrading.
+- Passwords are stored with PBKDF2-SHA512 (210,000 iterations). An 11.1 hash (64 hex characters) still
+  logs in and is replaced at that login. A host that hashes or compares passwords itself uses
+  `IPasswordHashService` (`HashAsync`, `VerifyAsync`, `SuccessRehashNeeded`), not the obsolete
+  `PasswordGenerator`.
+- A new password must meet the password rules (13 characters, digit, lower, upper, special character);
+  failure is a 400 with the keys `password.minimumLength`, `password.digit`, `password.lowercase`,
+  `password.uppercase`, `password.specialCharacter`, and services throw `PasswordRulesNotMetException`.
+  Existing passwords are never re-checked. `ConfigurePasswordRules` and `DisablePasswordRules` change them.
+- `options.DelayStoredSecretUpgradeUntil(date)` keeps writing the 11.1 formats (passwords, clear token
+  rows, clear API keys) until the date, so a rolling update or a rollback stays transparent. Without it
+  the new formats are written at once, and 11.1 cannot read them: every API sharing the same user, token
+  or external-system tables must run 11.2 before the date.
+
+**Sessions**
+- Refresh and access tokens and external-system API keys are stored as `sha256:` + 64 hex. A clear row
+  keeps working and is converted when used (once the date has passed). A presented value that starts
+  with `sha256:` is refused. A host's own token table uses `StoredSecret.Hash` / `StoredSecret.Matches`.
+- `POST api/Authentication/Logout` (MVC only) deletes the caller's session and answers 204; send
+  `{ "refreshToken" }` too. The access token stays valid until it expires (15 minutes by default).
+- A refresh answers 401 `Token-Invalid` when the user is inactive, must reset the password, lacks
+  `RequiredPermissionForLogin`, or the session is temporary. A `CanRefreshToken` override only adds to
+  these checks. The refresh token never changes. Deactivating a user deletes the user's sessions.
+- `AuthorizeOrAntiforgeryAttribute` decides before the action runs; it is not access control.
+- Certificate issuers are matched with `StringComparison.Ordinal`; every ingress must set or blank the
+  `ssl-client-*` headers, and pods must not be reachable around it.
 
 **Runtime state**
 - `SecurityManagementOptions` keeps the MFA flag, the current-password flag and date, the throttling

@@ -8,6 +8,264 @@ Add basic JWT authentication to an Asp.Net core project.
 | `Cause.SecurityManagement` | [![NuGet version](https://badge.fury.io/nu/Cause.SecurityManagement.svg)](https://badge.fury.io/nu/Cause.SecurityManagement) |
 | `Cause.SecurityManagement.Wolverine` | [![NuGet version](https://badge.fury.io/nu/Cause.SecurityManagement.Wolverine.svg)](https://badge.fury.io/nu/Cause.SecurityManagement.Wolverine) |
 
+## Upgrading to 11.2
+
+11.2 changes how credentials and sessions are stored and how they end. Nobody has to log out or change a password because of the upgrade: old values keep working and are converted when they are next used. The compile breaks are listed under [Breaking changes in 11.2](#breaking-changes-in-112). The reasons for the stored formats and the rollout date are in [docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md](docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md).
+
+### What changes
+
+- Passwords are stored with a salted slow hash (PBKDF2-SHA512, 210,000 iterations). A password stored in the 11.1 format still logs in and is replaced by the new format at that login.
+- Refresh tokens, access tokens and external-system API keys are stored as `sha256:` followed by 64 lower-case hexadecimal characters. A value stored in clear keeps working and is converted when it is next used. A presented value that starts with `sha256:` is never accepted.
+- `POST api/Authentication/Logout` ends the caller's session.
+- A refresh is refused (401 `Token-Invalid`) when the user is inactive, must reset the password, lacks `RequiredPermissionForLogin`, or when the session is a temporary one.
+- Deactivating a user ends all of the user's sessions, and the permission gate treats an inactive user as having no permission.
+- The default access token lifetime is 15 minutes (it was 60).
+- A new password must meet the password rules (13 characters, a digit, a lower-case letter, an upper-case letter, a special character). Existing passwords are never re-checked.
+- `BaseExternalSystemManagementController` manages external systems and their keys.
+- `AuthorizeOrAntiforgeryAttribute` decides before the action runs.
+- The certificate issuer is compared with `StringComparison.Ordinal`.
+- The data access, authentication and management APIs that do I/O are asynchronous and take a `CancellationToken`.
+
+### Choose the rollout date
+
+By default 11.2 writes the new formats as soon as it runs. A rolling update, or a rollback to 11.1, is then not transparent: 11.1 cannot read the new formats. To avoid this, set a date in the `InjectSecurityServices` options callback:
+
+```cs
+services.InjectSecurityServices<User>(options =>
+{
+    options.DelayStoredSecretUpgradeUntil(new DateTimeOffset(2027, 2, 15, 0, 0, 0, TimeSpan.Zero));
+});
+```
+
+The date belongs to each registration, like `AllowMissingCurrentPasswordOnPasswordChangeUntil`. The time is read from `TimeProvider.System`, the server's UTC clock. 11.2 reads both formats at all times. What it writes depends on the date:
+
+| Value | Before the date (same as 11.1) | From the date, with no redeployment |
+|---|---|---|
+| Password | New and changed passwords use the 11.1 format (HMAC-SHA256 in hexadecimal). A login does not rewrite the stored value | New and changed passwords use PBKDF2. A login replaces an 11.1 hash, or a PBKDF2 hash with fewer iterations than configured |
+| Session tokens | Stored in clear | Stored as hashes. A clear row is converted when it is used by a refresh |
+| External-system API keys | A generated key is stored in clear. A login does not rewrite the stored key | A generated key is stored as a hash. A login replaces a clear key by its hash |
+
+Before the date, a rolling update and a rollback to 11.1 are transparent. After it, a rollback to 11.1 logs out the users whose session rows were converted, the users whose password was converted need a password reset, and an external system whose key was converted cannot log in until a key in clear is stored for it. Choose a date one to two weeks after the production deployment, once you are sure you will not roll back. Without the option, the new formats are written at once.
+
+### Ship the APIs that share tables together
+
+11.1 cannot read the new formats. Every API that reads the same user table, token tables or external-system table must run 11.2 before the date passes (before the upgrade, when no date is set). An API left on 11.1 would refuse the users and systems whose rows were converted. With a delay date, a rolling update is safe as long as every pod runs 11.2 before the date. With no date, use a Recreate deployment, or accept that users handled by a new pod cannot log in on an old one during the rollout.
+
+### Hosts that hash or compare passwords themselves
+
+`PasswordGenerator.EncodePassword` is obsolete: it still produces the 11.1 format and a value it produces still verifies, but new code must use `IPasswordHashService` (namespace `Cause.SecurityManagement.Core.Services.Passwords`, registered by `InjectSecurityServices`):
+
+```cs
+public class MyPasswordService(IPasswordHashService passwordHash)
+{
+    public Task<string> HashAsync(string password, CancellationToken cancellationToken)
+        => passwordHash.HashAsync(password, cancellationToken);
+
+    public async Task<bool> VerifyAsync(string storedHash, string provided, string userId, CancellationToken cancellationToken)
+    {
+        var result = await passwordHash.VerifyAsync(storedHash, provided, cancellationToken);
+        if (result == PasswordVerificationResult.Failed)
+            return false;
+
+        if (result == PasswordVerificationResult.SuccessRehashNeeded)
+            await ReplaceStoredHashAsync(userId, await passwordHash.HashAsync(provided, cancellationToken), cancellationToken);
+
+        return true;
+    }
+}
+```
+
+`PasswordVerificationResult` is the one of `Microsoft.AspNetCore.Identity`. `VerifyAsync` reads the 11.1 format, the new format, and never verifies an empty stored value. `SuccessRehashNeeded` means the stored value is valid but should be replaced: it is returned for an 11.1 hash once the new formats are written, and for a hash with fewer iterations than configured. `HashAsync` writes the format in effect at that time (see the rollout date). At most `Environment.ProcessorCount` hashes run at once per process and the others wait asynchronously, until the request is cancelled. For an unknown user, call `VerifyAgainstDummyAsync` so that the work is the same as for a wrong password.
+
+A host with its own repository of authenticable entities (a custom `IAuthenticableEntityRepository<T>`) must look the entity up by user name, with `GetActiveEntitiesByUserNameAsync`, and let the library verify the password.
+
+### Hosts with their own token tables or repositories
+
+The helpers behind the stored formats are public (namespace `Cause.SecurityManagement.Core.Services.Secrets`):
+
+- `StoredSecret.Hash(value)` returns `sha256:` and the hash of the value. It throws on a blank value, or on one that already starts with `sha256:`.
+- `StoredSecret.Matches(stored, presented)` compares in constant time. A hashed stored value matches the hash of the presented value; a clear stored value matches only the same clear value. An empty stored value, a blank presented value and a presented value that starts with `sha256:` never match.
+- `query.WhereStoredSecretMatches(column, presented)` builds one query that finds a row stored in either format. Confirm each returned row with `StoredSecret.Matches` in memory, which also removes the case-insensitive and trailing-space matches of some MariaDB collations.
+- `TokenReader.ThrowExceptionWhenTokenIsNotValid` now refuses a blank presented value, an empty stored value and a presented value that starts with `sha256:`, and compares in constant time. A host that stores its own tokens in clear (a device token table, for example) keeps working; hashing those tables is the host's choice, with `StoredSecret`.
+- `IUserTokenGenerator` and `IEntityTokenGenerator<T>` still return the clear values to hand to the client. `AuthenticableEntityTokenGenerator<T>` stores the hashed copy and returns a copy with the clear values.
+
+### Seeding or scripting an external-system key
+
+Hash a key with `StoredSecret.Hash(key)`, or compute the stored form in SQL. The result is `sha256:` followed by 64 lower-case hexadecimal characters:
+
+```sql
+-- PostgreSQL (sha256() is built in from PostgreSQL 11)
+SELECT 'sha256:' || encode(sha256(convert_to('the-key', 'UTF8')), 'hex');
+
+-- MariaDB (SHA2 returns lower-case hexadecimal)
+SELECT CONCAT('sha256:', SHA2('the-key', 256));
+```
+
+With MariaDB, the connection and the column must use a UTF-8 character set when the key has non-ASCII characters, otherwise the hash is not the one the library computes. A clear key inserted by hand keeps working, and is replaced by its hash at its next login once the rollout date has passed. A key shorter than 32 random bytes is easy to guess: generate keys with a cryptographic random generator, or with the management endpoints below.
+
+### Password rules
+
+A new password set through the library (password setup, change, recovery, user edition by an administrator) must meet these rules, which are those of the Cauca password selection field:
+
+- at least 13 characters (UTF-16 length);
+- an ASCII digit;
+- an ASCII lower-case letter and an ASCII upper-case letter;
+- a special character from ``!@#$%^&*()_+-=[]{};':"\|,.<>/?``.
+
+Change them in the `InjectSecurityServices` options callback:
+
+```cs
+services.InjectSecurityServices<User>(options =>
+{
+    options.ConfigurePasswordRules(rules =>
+    {
+        rules.MinimumLength = 16;
+        rules.RequireSpecialCharacter = false;
+    });
+    // or: options.DisablePasswordRules();
+});
+```
+
+`PasswordRuleOptions` also has `RequireDigit`, `RequireLowercase`, `RequireUppercase` and `SpecialCharacters`. Existing passwords are never re-checked. When a rule is not met the endpoint answers 400 with a `ValidationProblemDetails` whose values are translation keys, one per unmet rule: `password.minimumLength`, `password.digit`, `password.lowercase`, `password.uppercase`, `password.specialCharacter`.
+
+| Endpoint | Error key |
+|---|---|
+| `POST api/Authentication/PasswordSetup` | `NewPassword` |
+| `POST api/users/password` | `Password` |
+| `POST UserEdition` | `Login.Password`, merged with the FluentValidation errors |
+
+The check runs before a token is consumed or a current-password attempt is counted. The services throw `PasswordRulesNotMetException` (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`, `ChangePasswordFromRecoveryAsync`, `UpdatePasswordAsync`, `UpdateUserAsync`, `BaseAuthenticator.ChangePasswordAsync`) before writing anything, so a host that calls them directly must handle it, or call `IPasswordRuleValidator.GetUnmetRules(password)` first. The controllers resolve the validator from `RequestServices`: a host that builds its own service collection without `InjectSecurityServices` gets an `InvalidOperationException` on these endpoints. A front end with weaker checks gets the 400 until it is updated.
+
+### Logout
+
+`POST api/Authentication/Logout` (MVC; no Wolverine endpoint) is open to the `RegularUser`, `UserLoginWithMultiFactor`, `UserPasswordSetup` and `UserRecovery` roles. It deletes the session whose access token is the bearer token of the request, and answers 204, also when no session matched. The body is optional: `{ "refreshToken": "…" }`. Send it: after another tab refreshed the access token, the bearer alone no longer matches the stored session. The access token stays valid until it expires (15 minutes by default); the refresh token of the ended session can no longer be used. Logout and deactivation take effect at the next refresh, not at the next request.
+
+### Refresh
+
+`POST api/Authentication/Refresh` keeps its request and response, and the refresh token does not change during a session. It now answers 401 with the `Token-Invalid` header when the user is inactive, must reset the password, lacks `RequiredPermissionForLogin`, or when the stored session is a temporary one. A host's `CanRefreshToken` override now runs after these checks and can only add refusals. A refresh whose session row is deleted while it runs answers 401, not 500. `POST api/Authentication/State` answers `false` for a blank refresh token or one that starts with `sha256:`.
+
+### Access token lifetime
+
+The default access token lifetime is 15 minutes (it was 60). The refresh token lifetime stays 9 hours, and `RefreshTokenCanExpire = false` is still supported. A client that relies on the default refreshes four times more often. To keep another value, set `AccessTokenLifeTimeInMinutes` in the `APIConfig` section. Expired token rows of an entity are deleted at its login, only when `RefreshTokenCanExpire` is `true`.
+
+### Rate limiting at the ingress
+
+A login now costs one PBKDF2 computation, about 80 ms of one core on the reference machine (see below). The library's per-user slowdown limits the attempts for one user name; it does not limit requests with many different user names, and each of them costs a computation. An internet-facing host should also limit `POST api/Authentication/Logon` per client address at the ingress. With nginx, for example (illustrative values, tune them to your traffic):
+
+```nginx
+limit_req_zone $binary_remote_addr zone=logon:10m rate=5r/s;
+
+location = /api/Authentication/Logon {
+    limit_req zone=logon burst=10 nodelay;
+    limit_req_status 429;
+    proxy_pass http://api;
+}
+```
+
+This only works when the ingress sees the real client addresses.
+
+### Certificates
+
+`CertificateIssuers` is matched against the end of the `ssl-client-issuer-dn` header with `StringComparison.Ordinal`: a configured issuer that differs by case from the one the ingress sends no longer matches. The headers are set by the reverse proxy, and the API trusts them. Every ingress that reaches an API with certificate authentication must either set the `ssl-client-*` headers itself (with `auth-tls`, for example) or blank them, so that a client cannot send its own. The pods must not be reachable around the ingress: restrict them with a network policy.
+
+### Antiforgery
+
+`AuthorizeOrAntiforgeryAttribute` is now a real asynchronous action filter: the action never runs before the decision, an exception is no longer lost, and a refusal (401) is logged through `ILogger` at Information level. The order is: the development environment, then a request from the mobile client (header), then an authenticated session, then the antiforgery token. A request that passed only because the previous filter was not awaited is now refused. A subclass that overrode `OnActionExecuting` must move to `OnActionExecutionAsync`. The filter is not access control: it does not check roles or permissions. Protect an anonymous endpoint with the [request limits](#breaking-changes-request-limits-and-validation-codes).
+
+### Performance
+
+Measured over HTTP (TestServer and PostgreSQL in a container), 20 warm-up calls and 200 measured calls, net10.0 Release, on a development machine. Allocations are process-wide (client and server) and only good for comparison. The harness is `Integration.Tests/Performance/SessionLatencyMeasurements.cs`.
+
+| Operation | 11.1.1: median / p95 / max (ms), allocations per call | 11.2: median / p95 / max (ms), allocations per call |
+|---|---|---|
+| `Logon` | 3.96 / 4.76 / 16.09, 142.0 KiB | 81.82 / 88.19 / 94.08, 147.7 KiB |
+| `Refresh` | 3.58 / 4.11 / 7.70, 139.4 KiB | 1.91 / 2.83 / 3.45, 142.7 KiB |
+| Permission-gated `GET` | 3.81 / 6.61 / 13.44, 128.5 KiB | 2.09 / 2.64 / 5.13, 129.0 KiB |
+
+The login cost is the PBKDF2 computation. Hashing a token costs about 1 µs. The test host sets no `RequiredPermissionForLogin`; when a host sets one, a refresh adds one permission query. The only new in-memory store is the cache of the dummy hash used for unknown users, one entry per iteration count.
+
+### Breaking changes in 11.2
+
+Unless said otherwise, a new `CancellationToken` is the last parameter and defaults to `default`; in protected members and in Wolverine handlers it has no default.
+
+#### Repositories
+- `IUnitOfWorkRepository` is new, with `Task SaveChangesAsync(CancellationToken)`. It is the base of `IAuthenticableEntityRepository<T>` and `IEntityTokenRepository<T>`.
+- `IAuthenticableEntityRepository<T>` is no longer covariant (`out` removed). `GetEntityById` → `GetEntityByIdAsync`, `GetEntityByUsername` → `GetEntityByUsernameAsync`, `HasToken` → `HasTokenAsync`, `SaveChanges` removed (use `SaveChangesAsync`). `GetEntity(userName, password)` is replaced by `GetActiveEntitiesByUserNameAsync(userName, ct)`, which returns an `IReadOnlyList<T>`, and the password is verified by the library. New: `UpdatePasswordHashAsync(entityId, currentStoredHash, newHash, ct)`, a conditional update that returns a `bool`. A custom repository must implement the new members and the renamed ones.
+- `IEntityTokenRepository<T>`: `GetToken` → `GetTokenAsync`, `AddToken` → `AddTokenAsync`; `RemoveExistingTokenAsync` and `SaveChangesAsync` take a `CancellationToken`. New: `RemoveExpiredTokensAsync(entityId, now, ct)` and `RemoveSessionAsync(entityId, presentedAccessToken, presentedRefreshToken, ct)`. Stored values may be hashes: look rows up with `WhereStoredSecretMatches`.
+- `IUserRepository<TUser>` and `UserRepository<TUser>`: `GetPassword` → `GetPasswordAsync`, `UserNameAlreadyUsed` → `UserNameAlreadyUsedAsync`, `EmailIsAlreadyInUse` → `EmailIsAlreadyInUseAsync`, `Get` → `GetAsync`, `Any` → `AnyAsync`; the synchronous `SaveChanges` is removed.
+- `IExternalSystemRepository` and `ExternalSystemRepository<TUser>`: `GetById` → `GetByIdAsync`, `GetByApiKey` → `GetByApiKeyAsync`, `GetByCertificateSubject` → `GetByCertificateSubjectAsync`, `GetCurrentToken` → `GetCurrentTokenAsync`, `AddToken` → `AddTokenAsync`; `SaveChanges` is removed. New: `RemoveExpiredTokensAsync(systemId, now, ct)`, `RemoveAllTokensAsync(systemId, ct)`, `UpdateApiKeyAsync(id, currentStoredKey, newStoredKey, ct)`, `ApiKeyStillMatchesAsync(id, presentedKey, ct)` and `RemoveTokenAsync(tokenId, ct)`. `GetByApiKeyAsync` and `GetCurrentTokenAsync` read both formats. A host that implements the interface must add the new members.
+- `UserPermissionRepository.GetForUserAsync`, `GroupPermissionRepository.GetForUserAsync` and the synchronous `GetForUser` return nothing for an inactive user, in the same statement. A host with its own permission repository must add the `IsActive` filter, otherwise the gate keeps admitting an inactive user until their access token expires.
+
+#### Services
+- `IUserManagementService<TUser>` and `UserManagementService<TUser>`: `GetUser` → `GetUserAsync`, `UpdateUser` → `UpdateUserAsync`, `UserNameAlreadyUsed` → `UserNameAlreadyUsedAsync`, `EmailIsAlreadyInUse` → `EmailIsAlreadyInUseAsync`, `DeactivateUser` → `DeactivateUserAsync`. The synchronous `ChangePassword` and `ChangePasswordFromRecovery` are removed: use `ChangePasswordAsync`, `ChangeOwnPasswordAsync` and `ChangePasswordFromRecoveryAsync`. On the class, the public virtual `UpdatePassword` → `UpdatePasswordAsync`. Overrides of the old names must be renamed and made asynchronous.
+- `IAdministratorUserGenerator.EnsureAdminIsCreated` → `EnsureAdminIsCreatedAsync`.
+- `IExternalSystemAuthenticationService`: `Login` → `LoginAsync`, and `RefreshAccessTokenAsync` takes a `CancellationToken`. `LoginAsync` returns a copy of the stored session, not the stored row.
+- `IExternalSystemManagementService`, `ExternalSystemManagementService<TUser>`, `ExternalSystemKeyOutcome`, `ExternalSystemKeyResult`, `ExternalSystemCreationDtoValidator`, `ExternalSystemDto`, `ExternalSystemCreationDto` and `ExternalSystemKeyDto` are new (see [External-system management controller](#external-system-management-controller)).
+- New: `StoredSecret`, `StoredSecretQueryableExtensions.WhereStoredSecretMatches`, `IStoredSecretFormatPolicy`, `IPasswordHashService`, `IPasswordRuleValidator`, `PasswordRuleOptions`, `PasswordRule`, `PasswordRulesNotMetException`, `PasswordRuleTranslationKeys` and `PasswordRuleValidatorExtensions.EnsurePasswordMeetsRules`. `InjectSecurityServices` registers them, together with `TimeProvider.System`, when they are not registered yet.
+- `PasswordGenerator` is `[Obsolete]`: it still works and produces the 11.1 format. Move to `IPasswordHashService`.
+
+#### Authenticators, refreshers and token generators
+- `IEntityAuthenticator`, `IUserAuthenticator` and `BaseAuthenticator`: `LoginAsync`, `GenerateRecoveryTokenAsync`, `ValidateMultiFactorCodeAsync`, `SendNewCodeAsync`, `RecoverAccountAsync` and `ValidateAccountRecoveryAsync` take a `CancellationToken`; `IsLoggedIn` → `IsLoggedInAsync`; the synchronous `ChangePassword(string)` is removed (use `ChangePasswordAsync`).
+- `BaseAuthenticator` protected members: `GenerateTokenIfEntityCanLogInAsync` takes a `CancellationToken`; `GetEntity(Guid)` → `GetEntityAsync(Guid, ct)`; `GetEntity(string, string)` → `GetEntityAsync(string, string, ct)`; `CanLogIn` → `CanLogInAsync`; `HasRequiredPermissionToLogIn` → `HasRequiredPermissionToLogInAsync`. A subclass that overrides one must follow.
+- `IEntityTokenRefresher`, `IUserTokenRefresher` and `BaseEntityTokenRefresher`: `GetNewAccessTokenAsync` takes a `CancellationToken`. New: `EndSessionAsync(entityId, presentedAccessToken, presentedRefreshToken, ct)` on `IEntityTokenRefresher`, and `protected virtual HasRequiredPermissionForLoginAsync` on `BaseEntityTokenRefresher` (returns `true`). A custom `IEntityTokenRefresher` must implement `EndSessionAsync`.
+- `CanRefreshToken` keeps its signature and now runs after the library's own checks (inactive user, password to reset, temporary session, login permission). An override can only add refusals.
+- `IEntityTokenGenerator<T>`, `IUserTokenGenerator`, `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>`: `GenerateEntityTokenAsync` and `GenerateUserTokenAsync` take a `CancellationToken`. The stored values are hashes once the rollout date has passed; the returned copy carries the clear values.
+- `TokenGenerator.DefaultAccessTokenLifetimeInMinutes` is 15 (it was 60).
+- `TokenReader.ThrowExceptionWhenTokenIsNotValid` refuses blank, empty-stored and `sha256:` values, and compares in constant time.
+- `CertificateValidator` compares the issuer suffix with `StringComparison.Ordinal`.
+- `AuthorizeOrAntiforgeryAttribute` overrides `OnActionExecutionAsync` and no longer `OnActionExecuting`.
+
+#### Constructors
+A subclass that calls one of these must pass the new parameters, in this order.
+- `BaseAuthenticator<TEntity, TEntityToken>(ICurrentUserService, IAuthenticableEntityRepository<TEntity>, IAuthenticationMultiFactorHandler<TEntity>, IEntityTokenGenerator<TEntityToken>, IPasswordHashService, IPasswordRuleValidator, ILogger logger = null)`. It no longer takes `IOptions<SecurityConfiguration>`.
+- `UserAuthenticator<TUser>` takes `IPasswordHashService` and `IPasswordRuleValidator` after `IOptions<SecurityConfiguration>`, before the optional parameters.
+- `UserManagementService<TUser>` takes `IPasswordHashService` and `IPasswordRuleValidator` after `IUserPermissionService`.
+- `AdministratorUserGenerator<TUser>(ISecurityContext<TUser>, IPasswordHashService)`.
+- `BaseEntityTokenRefresher<TEntity, TEntityToken>` takes `IStoredSecretFormatPolicy` after `IOptions<SecurityConfiguration>`, before the optional `IDeviceManager`.
+- `UserTokenRefresher<TUser>`: `(IUserRepository<TUser>, ITokenGenerator, ITokenReader, IOptions<SecurityConfiguration>, IUserPermissionService, IStoredSecretFormatPolicy, IDeviceManager = null)`. Its `HasRequiredPermissionForLoginAsync` is sealed. A subclass, such as a mobile host's, must pass the two new services.
+- `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>` take `IStoredSecretFormatPolicy` before the optional `IDeviceManager`.
+- `ExternalSystemAuthenticationService(IExternalSystemRepository, ITokenReader, ITokenGenerator, IStoredSecretFormatPolicy, IOptions<SecurityConfiguration>, ILogger logger = null)`.
+- `StoredSecretFormatPolicy(TimeProvider, DateTimeOffset? upgradeDelayedUntil = null)`.
+- `InvalidTokenUserException(token, refreshToken, userId, Exception innerException)` is a new overload.
+
+#### Controllers and endpoints
+- New `POST api/Authentication/Logout` on `BaseAuthenticationController`, with the `LogoutRequest` body (see [Logout](#logout)).
+- `BaseAuthenticationController.GetAuthenticationState` returns `Task<bool>`. `ExternalSystemAuthenticationController.Logon` returns `Task<ActionResult<LoginResult>>`. Routes, attributes and status codes are unchanged.
+- `BaseUserManagementController`: `DeleteUser`, `ChangePassword`, `UserNameAlreadyExist` and `EmailIsAlreadyInUse` return `Task<ActionResult>`. An override of one of them must change its signature and `await` its work.
+- New 400 on `PasswordSetup`, `POST api/users/password` and `POST UserEdition` when a new password breaks the rules (see [Password rules](#password-rules)).
+- New 401 `Token-Invalid` cases on `Refresh` (see [Refresh](#refresh)).
+- New abstract `BaseExternalSystemManagementController` (route `ExternalSystemManagement`).
+
+#### Wolverine
+Routes are unchanged. Each handler takes a `CancellationToken` without a default.
+- `GetAuthenticationStateEndpoint.Handle` → `HandleAsync`.
+- `ExternalSystemLogonEndpoint.Handle` → `HandleAsync`, and `HandleLegacy` → `HandleLegacyAsync`.
+- `SetPasswordEndpoint.HandleAsync` takes an `IPasswordRuleValidator` parameter, injected by Wolverine, and answers the 400 described above.
+- Every other handler (logon, recovery, validation code, refresh, sagas) takes a `CancellationToken`.
+- There is no logout and no external-system management endpoint in the Wolverine package.
+
+#### Options
+- New in `SecurityManagementOptions`: `DelayStoredSecretUpgradeUntil(DateTimeOffset)`, `ConfigurePasswordRules(Action<PasswordRuleOptions>)` and `DisablePasswordRules()`.
+
+#### Behaviour
+- A login looks the user up by exact user name among the active users and verifies the password in memory against each candidate. An unknown user costs the same hash work as a wrong password. A stored empty password never verifies.
+- The login permission check goes through `IUserPermissionService.HasPermissionAsync`, the same path as the permission gate. A host-supplied service that does not override it falls back to its synchronous `HasPermission`.
+- `DeactivateUserAsync`, and `UpdateUserAsync` with `IsActive = false`, delete all of the user's token rows after the save.
+- At login, the expired token rows of the entity are deleted (users and external systems), only when `RefreshTokenCanExpire` is `true`.
+- A login that races a key change or a deactivation of an external system fails and leaves no session.
+- Two logins of the same user in the same second, with no device manager, produce identical access tokens (as in 11.1, there is no `jti` claim), so a logout by bearer token removes both sessions.
+
+### Upgrade checklist
+
+1. Choose the rollout date and call `DelayStoredSecretUpgradeUntil` (or accept the immediate change).
+2. Update every API that shares the user, token or external-system tables, and deploy them all before the date.
+3. Fix the compile breaks listed above, starting with custom repositories, authenticators, token refreshers and overrides of `UpdateUser`, `EnsureAdminIsCreated` and the user management actions.
+4. Replace host code that uses `PasswordGenerator` with `IPasswordHashService`.
+5. Check that clients and front ends meet the password rules, and handle the new 400.
+6. Check clients that depend on a 60-minute access token.
+7. Add the ingress rate limit, and check the `ssl-client-*` headers at every ingress.
+8. Add `BaseExternalSystemManagementController` where external systems are managed by people, and call `POST api/Authentication/Logout` from clients that have a sign-out action.
+
 # Usage
 ### appsettings.json
 Some configuration needs to be added:
@@ -29,10 +287,9 @@ Some configuration needs to be added:
 You can change any of of these values to anything you want.  
 
 Three more settings can also be added in the APIConfig section when needed and have these default values: 
-- "AccessTokenLifeTimeInMinutes": 540
-- "RefreshTokenLifeTimeInMinutes": 60
+- "AccessTokenLifeTimeInMinutes": 15 (60 before 11.2)
+- "RefreshTokenLifeTimeInMinutes": 540 (9 hours)
 - "RefreshTokenCanExpire": true
-- "AllowRefreshWithExpiredToken": true
 
 You can also specify a permission to allow a user to login:
 - "RequiredPermissionForLogin": "permissionName".
@@ -104,13 +361,13 @@ Other changes:
   These three calls replace each other: the last one wins. `AllowMissingCurrentPasswordOnPasswordChangeUntil` after `DisableCurrentPasswordValidationOnPasswordChange` refuses a missing value after the date, and `DisableCurrentPasswordValidationOnPasswordChange` after the date accepts it with no end date.
 
   `ValidateCurrentPasswordOnPasswordChange` and `MissingCurrentPasswordAcceptedUntil` of `SecurityManagementOptions` reflect these choices; `MissingCurrentPasswordAcceptedUntil` is read-only. Setting `ValidateCurrentPasswordOnPasswordChange` directly before `InjectSecurityServices` has no effect, because the options constructor resets it to `true` and the date to `null`; use the calls above in the options callback.
-- `IUserManagementService<TUser>` has a new `ChangePasswordFromRecovery(Guid userId, string newPassword)` member, implemented by `UserManagementService<TUser>`. `ChangePassword` returns `false` rather than throwing when `currentPassword` is wrong, or empty and not accepted.
+- `IUserManagementService<TUser>` has a `ChangePasswordFromRecoveryAsync(Guid userId, string newPassword, CancellationToken)` member (the synchronous `ChangePasswordFromRecovery` of 11.1 was removed in 11.2), implemented by `UserManagementService<TUser>`. `ChangePasswordAsync` returns `false` rather than throwing when `currentPassword` is wrong, or empty and not accepted.
 
 Migration notes:
 - In 10.x, a subclass of `BaseUserManagementController` published every public action it inherited as an endpoint, even when the subclass did not declare it. Before upgrading, list the routes your subclass exposed in 10.x (for example from its Swagger document), check which ones your clients call, and move those clients to the replacements in the table above.
 - If your controller subclass declares one of the removed actions, whether `override` or `new`, remove the whole method. An `override` no longer compiles (`CS0115`), but a `new` method only raises warning `CS0109` and would still publish a public action. A host that still needs a create endpoint declares its own `[HttpPost]` action, with its own authorization check.
 - An override of `DeleteUser` that does not call `base` skips `CanDeactivateUser`. Move your existing scope check into `CanDeactivateUser` and remove the override, or call `base`. Never implement the hook as an unconditional `true` just to compile.
-- An override of `ChangePassword` must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`, and should register their own `AuthenticationRequestThrottle` there, otherwise the tests share the process-wide instance and its counters. Outside tests, never register `AuthenticationRequestThrottle` or `ValidationCodeAttemptLimiter` yourself: `InjectSecurityServices<TUser>` registers them as singletons only when they are not registered yet, so a scoped or transient registration made first would give each request new, empty counters and remove every limit.
+- An override of the `ChangePassword` action must not read `userPassword.Id`; the target user comes from the token. Host unit tests that call the action directly need a `ControllerContext` whose `HttpContext.RequestServices` provides `ICurrentUserService`, and should register their own `AuthenticationRequestThrottle` there, otherwise the tests share the process-wide instance and its counters. Outside tests, never register `AuthenticationRequestThrottle` or `ValidationCodeAttemptLimiter` yourself: `InjectSecurityServices<TUser>` registers them as singletons only when they are not registered yet, so a scoped or transient registration made first would give each request new, empty counters and remove every limit.
 - `UserManagementService<TUser>.GetActiveUsers()` (through `UserRepository<TUser>.GetActiveUsers()`) no longer loads `Groups` and `Permissions`. The repository method is not virtual and the service's repository is a primary-constructor parameter a subclass cannot reach, so to get the navigations back, override `GetActiveUsers()` in your service and query through your own context:
   ```cs
   public class MyUserManagementService(/* base dependencies, */ MyDbContext context)
@@ -127,12 +384,12 @@ Migration notes:
   }
   ```
   This is for server-side use only: never return these entities from a controller action.
-- `UserManagementService<TUser>.UpdateUser` removes permissions missing from the posted list, and groups missing from it when the current user is allowed to manage that group. Never call it with a user read without its collections.
+- `UserManagementService<TUser>.UpdateUserAsync` removes permissions missing from the posted list, and groups missing from it when the current user is allowed to manage that group. Never call it with a user read without its collections.
 
 #### Breaking changes: login
-Login no longer accepts a temporary password stored in clear text. `IAuthenticableEntityRepository<T>.GetEntityWithTemporaryPassword` was removed, together with the protected `BaseAuthenticator.GetEntityWithTemporaryPassword` hook; `LoginAsync` now hashes the submitted password and compares it with the stored value. A user flagged `PasswordMustBeResetAfterLogin` still logs in with the `UserPasswordSetup` role, but only with a password stored in its hashed form.
+Login no longer accepts a temporary password stored in clear text. `IAuthenticableEntityRepository<T>.GetEntityWithTemporaryPassword` was removed, together with the protected `BaseAuthenticator.GetEntityWithTemporaryPassword` hook; `LoginAsync` now hashes the submitted password and compares it with the stored value (since 11.2, through `IPasswordHashService`: see [Upgrading to 11.2](#upgrading-to-112)). A user flagged `PasswordMustBeResetAfterLogin` still logs in with the `UserPasswordSetup` role, but only with a password stored in its hashed form.
 
-A host that still has rows with a clear-text `Password` must hash them before upgrading, otherwise those users can no longer log in. The stored value is the HMAC-SHA256 of the password, keyed with `SecurityConfiguration.PackageName`, written as uppercase hexadecimal (see `PasswordGenerator.EncodePassword`). With PostgreSQL and the `pgcrypto` extension:
+A host that still has rows with a clear-text `Password` must hash them before upgrading, otherwise those users can no longer log in. The stored value is the HMAC-SHA256 of the password, keyed with `SecurityConfiguration.PackageName`, written as uppercase hexadecimal. This is the 11.1 format, which `PasswordGenerator.EncodePassword` produced: 11.2 still verifies it and replaces it at the next login, and `PasswordGenerator` is obsolete (see [Upgrading to 11.2](#upgrading-to-112)). With PostgreSQL and the `pgcrypto` extension:
 ```sql
 UPDATE "Users"
 SET "Password" = upper(encode(hmac("Password", '<PackageName>', 'sha256'), 'hex'))
@@ -140,32 +397,32 @@ WHERE "Password" <> '' AND "Password" !~ '^[0-9A-Fa-f]{64}$';
 ```
 The filter only selects non-empty values that are not already a 64-character hexadecimal hash, inactive users included, so values hashed by the library are never hashed twice and the statement is safe to run again. Adapt the table and column names to your mapping and count the rows the same filter selects first. `hmac` converts text with the database encoding, so the result matches the library only on a UTF8 database.
 
-`EnsureAdminIsCreated` now creates the `admin` account with `PasswordMustBeResetAfterLogin` set to `true`, so it must change its password at its first login. An existing `admin` account is left untouched; a host should check that the `admin` accounts it seeded through its own migrations no longer use their original password.
+`EnsureAdminIsCreatedAsync` (`EnsureAdminIsCreated` before 11.2) now creates the `admin` account with `PasswordMustBeResetAfterLogin` set to `true`, so it must change its password at its first login. An existing `admin` account is left untouched; a host should check that the `admin` accounts it seeded through its own migrations no longer use their original password.
 
 #### Notes: token values in logs and messages
 Access tokens, refresh tokens and validation codes are no longer written to logs or exception messages. `InvalidTokenException` and `InvalidTokenUserException` messages now carry a short fingerprint instead of the token values (`InvalidTokenUserException` keeps the user id and exposes it as `UserId`), the refresh failure logs carry the refresh token fingerprint, and the `InvalidValidationCodeException` message no longer echoes the code. Hosts that match on those message texts must adapt.
 
 #### Breaking changes: external system login
 - A blank (null, empty or whitespace) API key is rejected before any lookup, and `POST api/ExternalSystemAuthentication/Logon` (MVC and Wolverine) answers 401, like for an unknown key.
-- When several active token-bound external systems share the same API key, the login fails with 500 instead of authenticating one of them, like a certificate subject shared by several systems. `IExternalSystemRepository.GetByApiKey` throws `DuplicateApiKeyException`; `ExternalSystemAuthenticationService.Login` logs it at error level with the external system ids (never the key) and rethrows it, and the `ExternalSystemAuthenticationService` constructor accepts an optional `ILogger`. Hosts alerting on 5xx will see this configuration fault; give each system its own key or deactivate the duplicates.
+- When several active token-bound external systems share the same API key, the login fails with 500 instead of authenticating one of them, like a certificate subject shared by several systems. `IExternalSystemRepository.GetByApiKeyAsync` (`GetByApiKey` before 11.2) throws `DuplicateApiKeyException`; `ExternalSystemAuthenticationService.LoginAsync` (`Login` before 11.2) logs it at error level with the external system ids (never the key) and rethrows it, and the `ExternalSystemAuthenticationService` constructor accepts an optional `ILogger`. Hosts alerting on 5xx will see this configuration fault; give each system its own key or deactivate the duplicates.
 - Refreshing the token of an external system that no longer exists or is inactive answers 401 with the `Token-Invalid` header instead of a server error. `RefreshAccessTokenAsync` throws `InvalidTokenUserException` for it.
 
 #### Breaking changes: password change
 - `POST api/Authentication/PasswordSetup` (MVC and Wolverine) now accepts only the `UserPasswordSetup` and `UserRecovery` roles: a forced change after login and account recovery. A caller holding the `RegularUser` role gets 403. A logged-in user changes the password with `POST password` of `BaseUserManagementController` (`api/users/password` by default), which requires the current password unless the host accepts a missing one.
 - Temporary tokens are single-use and consumed atomically. `PasswordSetup`, and the `UserRecovery` path of `POST password`, delete the `UserTokens` row of the caller (user id, `AccessToken` equal to the presented `Authorization: Bearer` token, role `UserPasswordSetup` or `UserRecovery`) with a single `DELETE`, and answer 401 unless exactly one row was deleted. Two concurrent calls with the same token therefore cannot both succeed, and a replay fails. The token is consumed before the password change runs: if the change then fails (for example the user is inactive), the caller must obtain a new token. The check is done by `IPasswordSetupTokenValidator`, registered by `InjectSecurityServices<TUser>`.
 - A controller or endpoint that finds no `IPasswordSetupTokenValidator` in the container skips the check and logs one warning per process (no token or user data). A host whose `PasswordSetup` serves a non-`User` entity, for example a `BaseAuthenticationController` subclass with its own `BaseAuthenticator<MyEntity, MyEntityToken>`, must register its own `IPasswordSetupTokenValidator`; the library cannot check tokens it does not store.
-- A null, empty or whitespace new password is rejected with 400 on `PasswordSetup` and on `POST password`, before any service is called, and so is a missing body on `POST password`. `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and their async variants return `false` for a blank password, and `BaseAuthenticator.ChangePasswordAsync` returns `false`, without writing anything. `PasswordSetup` answers 401 instead of 500 when the user of the token is unknown or inactive.
-- After a password change (`PasswordSetup`, `POST password`, the recovery path) all of the user's refresh tokens, for every `Issuer`, are removed before the new password is saved, so a failing revocation leaves the password unchanged. A logged-in user who changes their own password through the `RegularUser` path of `POST password` keeps the current session: the `UserTokens` row whose `AccessToken` equals the presented `Authorization: Bearer` token is kept, and when no bearer token can be read every row is removed. The user's other sessions end when their access token expires, because refreshing no longer works. Account recovery, a forced change through `PasswordSetup` and an administrator reset end every session, the caller's included. An administrator who supplies a new non-blank password through `UserManagementService<TUser>.UpdateUser` also revokes the user's tokens. Login keeps its own issuer-scoped cleanup.
+- A null, empty or whitespace new password is rejected with 400 on `PasswordSetup` and on `POST password`, before any service is called, and so is a missing body on `POST password`. `UserManagementService<TUser>.ChangePasswordAsync` and `ChangePasswordFromRecoveryAsync` return `false` for a blank password, and `BaseAuthenticator.ChangePasswordAsync` returns `false`, without writing anything. `PasswordSetup` answers 401 instead of 500 when the user of the token is unknown or inactive.
+- After a password change (`PasswordSetup`, `POST password`, the recovery path) all of the user's refresh tokens, for every `Issuer`, are removed before the new password is saved, so a failing revocation leaves the password unchanged. A logged-in user who changes their own password through the `RegularUser` path of `POST password` keeps the current session: the `UserTokens` row whose `AccessToken` equals the presented `Authorization: Bearer` token is kept, and when no bearer token can be read every row is removed. The user's other sessions end when their access token expires, because refreshing no longer works. Account recovery, a forced change through `PasswordSetup` and an administrator reset end every session, the caller's included. An administrator who supplies a new non-blank password through `UserManagementService<TUser>.UpdateUserAsync` also revokes the user's tokens. Login keeps its own issuer-scoped cleanup.
 - When a password change succeeds, `IEmailForUserModificationSender.SendEmailForModifiedPassword` is called once if a sender is registered and the user is active. A sender that throws is logged at error level, with the user id in the message and the sender's exception as logged, and the password change is kept.
-- Sync-over-async: `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and `UpdateUser`, the legacy `IEntityAuthenticator.ChangePassword(string)` and the `POST password` action block on the asynchronous token revocation. The async variants exist and are preferred.
+- In 11.1, the synchronous `UserManagementService<TUser>.ChangePassword`, `ChangePasswordFromRecovery` and `UpdateUser`, the legacy `IEntityAuthenticator.ChangePassword(string)` and the `POST password` action blocked on the asynchronous token revocation. In 11.2 the synchronous members are removed and the action is asynchronous.
 
 Interface and signature changes:
-- `IEntityAuthenticator` has a new `Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)`, implemented by `BaseAuthenticator<TEntity, TEntityToken>`. `void ChangePassword(string)` stays; it now throws `InvalidOperationException` when the password is blank or the user is unknown or inactive. A class that implements `IEntityAuthenticator` without deriving from `BaseAuthenticator` must add the member.
+- `IEntityAuthenticator` has a new `Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)`, implemented by `BaseAuthenticator<TEntity, TEntityToken>`. The `void ChangePassword(string)` of 11.1 was removed in 11.2. A class that implements `IEntityAuthenticator` without deriving from `BaseAuthenticator` must add the member.
 - `IUserRepository<TUser>` has a new `RemoveAllTokensExceptAsync(Guid, string, CancellationToken)`, and `IUserManagementService<TUser>` a new `ChangeOwnPasswordAsync(Guid, string, string, string, CancellationToken)` that keeps the session of the given access token. Both are default interface members that fall back to revoking every session, so a custom implementation still compiles. `POST password` calls `ChangeOwnPasswordAsync` on the `RegularUser` path, so a custom service that overrides `ChangePasswordAsync` must also override `ChangeOwnPasswordAsync`.
-- `IUserManagementService<TUser>` has two new members, `ChangePasswordAsync(Guid, string, bool, string, CancellationToken)` and `ChangePasswordFromRecoveryAsync(Guid, string, CancellationToken)`. The `POST password` action of `BaseUserManagementController` now calls these, so an override of the synchronous `ChangePassword` or `ChangePasswordFromRecovery` on a custom service is no longer called by the controller: override the async variants. The action itself stays synchronous (`public virtual ActionResult ChangePassword(UserPassword)`), so subclasses that override it still compile.
+- `IUserManagementService<TUser>` has two new members, `ChangePasswordAsync(Guid, string, bool, string, CancellationToken)` and `ChangePasswordFromRecoveryAsync(Guid, string, CancellationToken)`. The `POST password` action of `BaseUserManagementController` now calls these, so an override of the synchronous `ChangePassword` or `ChangePasswordFromRecovery` on a custom service is no longer called by the controller (and these members no longer exist in 11.2): override the async variants. In 11.2 the action is asynchronous too (`public virtual async Task<ActionResult> ChangePassword(UserPassword)`); an override must follow.
 - `IUserRepository<TUser>` has two new members, `RemoveAllTokensAsync(Guid, CancellationToken)` and `ConsumeTemporaryTokenAsync(Guid, string, CancellationToken)`, implemented by `UserRepository<TUser>`. A custom implementation of the interface must add them.
 - `BaseAuthenticationController.UpdatePassword` now returns `Task<ActionResult>` and takes an optional `CancellationToken`. The Wolverine `SetPasswordEndpoint.Handle` became `HandleAsync`.
-- The new members take a `CancellationToken` that reaches the token deletion and the token lookup. `IAuthenticableEntityRepository<T>.SaveChanges` is still synchronous, so the password write itself is not cancellable.
+- The new members take a `CancellationToken` that reaches the token deletion and the token lookup. In 11.2 `SaveChangesAsync` replaces the synchronous `SaveChanges`, so the password write is cancellable too.
 
 `BaseAuthenticator` has two new abstract hooks, which a host authenticator deriving from it must now implement, like `CanDeactivateUser` for `BaseUserManagementController`. Never implement them as no-ops without deciding what the entity needs:
 - `protected abstract Task OnPasswordChangingAsync(TEntity entity, CancellationToken cancellationToken)` runs before the new password is saved: revoke the sessions of the entity there, so a failure leaves the password unchanged.
@@ -226,7 +483,7 @@ Request limits, answered with 429 and a `Retry-After` header (whole seconds unti
 - Warnings are logged when the logon slowdown starts for a user name (fingerprint only), when the slowdown on wrong current passwords starts for a user (user id only, never the password), when a logon pair is locked by client address (user name fingerprint and client address), when a recovery key is throttled (key fingerprint, never the submitted value), when a code is invalidated, when a user reaches the hourly cap or the issuance cap (user id and code type), and when one user name goes over 10 failed logons in an hour from any address on a process (fingerprint only). An error is logged when a process goes over 200 failed account recovery validations in an hour. Each of these two signals is logged once when the rate crosses its threshold and again only after the rate has dropped below it, so a sustained burst logs a single line. These monitoring signals refuse nothing.
 
 Lookup and interface changes:
-- `GetEntityByUsername` of `UserRepository<TUser>` returns `null` when more than one active user matches the user name or email, for example a user name equal to another user's email. Recovery for such an input answers 204 and sends nothing; make user names and emails unique among active users.
+- `GetEntityByUsernameAsync` (`GetEntityByUsername` before 11.2) of `UserRepository<TUser>` returns `null` when more than one active user matches the user name or email, for example a user name equal to another user's email. Recovery for such an input answers 204 and sends nothing; make user names and emails unique among active users.
 - `IUserValidationCodeRepository` has three new default interface members, `ReplaceValidationCodesOfType(UserValidationCode)`, `DeleteValidationCodesOfType(Guid, ValidationCodeType)` and `ConsumeValidCodeAsync(Guid, string, ValidationCodeType, CancellationToken)`, implemented by `UserValidationCodeRepository<TUser>` with set-based deletes (a relational provider is required; EF Core InMemory does not support them). The defaults of a custom implementation fall back to deleting all of the user's codes before saving the new one, to deleting all of the user's codes, and to a read followed by a delete, which are neither type-scoped nor atomic: override all three.
 - `AuthenticationMultiFactorHandler<TUser>` has two new optional trailing constructor parameters, `ValidationCodeAttemptLimiter attemptLimiter = null` and `ILogger<AuthenticationMultiFactorHandler<TUser>> logger = null`. Dependency injection fills them.
 - The Wolverine `LogonEndpoint`, `RecoverAccountEndpoint`, `ValidateRecoverAccountEndpoint` and `SendValidationCodeEndpoint` handlers take an extra `HttpContext` parameter.
@@ -405,11 +662,11 @@ app.UseAuthentication();
 ##### Admin user
 You can also make the host create the `admin` user when it does not exist. `InjectSecurityServices` registers `IAdministratorUserGenerator` as a scoped service: resolve it from a scope once the migrations are applied (for example after `app.Build()`):
 ```cs
-using (var scope = app.Services.CreateScope())
+await using (var scope = app.Services.CreateAsyncScope())
 {
-	scope.ServiceProvider
+	await scope.ServiceProvider
 		.GetRequiredService<IAdministratorUserGenerator>()
-		.EnsureAdminIsCreated();
+		.EnsureAdminIsCreatedAsync();
 }
 ```
 The account is created with `PasswordMustBeResetAfterLogin = true`: it must change its password at its first login.
@@ -534,8 +791,8 @@ public class PermissionManagementController(IPermissionCatalogService service)
     : BasePermissionManagementController(service);
 ```
 
-`BaseGroupManagementController` and `BaseUserEditionController<TUser, TUserForEdition>` are the
-exceptions: they carry abstract members a host must implement before the subclass compiles, because
+`BaseGroupManagementController`, `BaseUserEditionController<TUser, TUserForEdition>` and
+`BaseExternalSystemManagementController` are the exceptions: they carry abstract members a host must implement before the subclass compiles, because
 they answer questions only the host's data model can answer — see below.
 
 They are activated like the other library controllers, via `InjectSecurityControllers()`. Every one
@@ -554,6 +811,7 @@ permission attribute and the row-scope checks each expects a host to add.
 | `GET`    | `GroupManagement/name-availability` | Whether a group name is free, `groupId` required (`200` / `400` / `403`) |
 | `POST`   | `UserSearch` | Server-side paged search over active users (group member selection) |
 | `GET`    | `PermissionManagement` | The assignable module-permission catalog |
+| `GET` / `POST` / `POST {id}/key` / `DELETE {id}` | `ExternalSystemManagement` | List, create, new key, deactivate (see [External-system management controller](#external-system-management-controller)) |
 
 > `POST GroupManagement` is an upsert: the client generates the `Guid` for new groups and new
 > group-permissions, then posts the whole object. The group is inserted when its id is unknown and
@@ -616,6 +874,43 @@ so two concurrent creations can still produce a duplicate. The difference with t
 computed before the write, so a concurrent edit of the same group by another administrator between
 the two is not detected.
 
+## External-system management controller
+
+`BaseExternalSystemManagementController` (namespace `Cause.SecurityManagement.Controllers.Management`, route `ExternalSystemManagement`) lets people list external systems, create a system that logs in with an API key, generate a new key for it and deactivate it. It is abstract: the host subclasses it, chooses the permission that protects it, and implements `CanManageExternalSystemsAsync`. The service (`IExternalSystemManagementService`) and the validator (`IValidator<ExternalSystemCreationDto>`) are registered by `InjectSecurityServices<TUser>()`.
+
+```csharp
+using Cause.SecurityManagement.Controllers.Management;
+
+[Route("api/[Controller]")]
+[UserWithPermission(Permissions.CanManageExternalSystems)]
+public class ExternalSystemManagementController(
+    IExternalSystemManagementService service,
+    IValidator<ExternalSystemCreationDto> validator,
+    IExternalSystemScope scope)
+    : BaseExternalSystemManagementController(service, validator)
+{
+    protected override Task<bool> CanManageExternalSystemsAsync(CancellationToken cancellationToken)
+        => scope.CanManageExternalSystemsAsync(cancellationToken);
+}
+```
+
+`Permissions.CanManageExternalSystems` is the host's own permission tag and `IExternalSystemScope` is your own service. Without `[Route]` on the subclass the base route `ExternalSystemManagement` has no `api/` prefix.
+
+| Method | Route | Success | Errors |
+|--------|-------|---------|--------|
+| `GET` | `ExternalSystemManagement` | `200` list of `ExternalSystemDto` (`Id`, `Name`, `AuthenticationType`, `CertificateSubjectDn`, `IsActive`), ordered by name, with no key | `401`, `403` |
+| `POST` | `ExternalSystemManagement` | `201` `ExternalSystemKeyDto` (`Id`, `Name`, `ApiKey`) with `Cache-Control: no-store`; body `ExternalSystemCreationDto` (`Name`) | `400` when the name is missing or over 50 characters; `409` (`externalSystems.name.alreadyUsed`); `401`; `403` |
+| `POST` | `ExternalSystemManagement/{externalSystemId}/key` | `200` `ExternalSystemKeyDto` with the new key, `Cache-Control: no-store` | `404` unknown id; `409` `externalSystems.key.certificateSystem` or `externalSystems.key.inactiveSystem`; `401`; `403` |
+| `DELETE` | `ExternalSystemManagement/{externalSystemId}` | `204`, also when the system was already inactive | `404` unknown id; `401`; `403` |
+
+- The key is 32 random bytes, encoded in base64url. It is returned once, by the response that creates it, and can never be read again: the library stores it hashed (once the [rollout date](#choose-the-rollout-date) has passed). Show it to the person once and do not log it.
+- Only token systems get a key. A certificate system can be listed and deactivated, and a new key for it answers 409, like for an inactive system. The 409 detail is a translation key.
+- A new key and a deactivation delete the sessions of the system. An access token already issued stays valid until it expires (15 minutes by default). The sessions are deleted after the save, not in the same transaction: repeat the call if it fails after the save.
+- Names are unique, compared case-insensitively on the trimmed name. This is checked on creation, not enforced by an index: two simultaneous creations can both succeed. There is no `Location` header on the `201`, because there is no GET-by-id route.
+- Only the `RegularUser` and `Administrator` roles reach the actions: the controller carries `[AuthorizeForUserAndAdministratorRoles]`, which combines with your attribute. A caller that is an external system, a console certificate or a temporary role always gets 403.
+- Every action asks `CanManageExternalSystemsAsync` first and answers 403 when it returns `false`. It is abstract so that nobody forgets the decision; a host with no rule beyond its permission attribute returns an explicit `true`. Always put a permission attribute on the subclass: without one, every regular user or administrator that the hook accepts reaches the endpoints. A subclass that overrides an action without calling `base` skips the hook.
+- Every action is logged with the caller and the system id, never the key.
+
 ## User edition controller
 
 `BaseUserEditionController<TUser, TUserForEdition>` backs the create/read/update form for one user.
@@ -652,7 +947,7 @@ public class UserEditionController(
 |--------|-------|-------------|
 | `GET`  | `UserEdition/{userId}` | The user in its edition shape; deactivated users are not returned (`200` / `403` / `404`) |
 | `POST` | `UserEdition` | Create (empty `Id`) or update (populated `Id`) a user (`200` with the new id on create / `204` on update / `400` / `403` / `404`) |
-| `GET`  | `UserEdition/username-available` | Whether a user name may be claimed, advisory only |
+| `GET`  | `UserEdition/username-available` | Whether a user name may be claimed, informational only |
 
 The `[UserWithPermission(...)]` (or `[AdministratorOrUserWithPermission(...)]`) attribute on the
 subclass is what restricts *which authenticated callers* may reach this screen at all — the default
@@ -936,13 +1231,13 @@ All routes mirror the ones provided by `Cause.SecurityManagement` so existing cl
 | Method | Route | Auth | Description |
 |--------|-------|------|-------------|
 | `POST` | `/api/Authentication/Logon` | Anonymous | Login with body or base64 `auth` header (`429` with `Retry-After`: after 5 failed logins of a user name within 15 minutes, one attempt after 30 seconds, doubling with each further failure up to 5 minutes; with the opt-in lock by client address, also 15 minutes per user name and client address) |
-| `POST` | `/api/Authentication/Refresh` | Anonymous | Refresh user access token |
+| `POST` | `/api/Authentication/Refresh` | Anonymous | Refresh user access token (`401` `Token-Invalid` when the user is inactive, must reset the password, lacks the login permission, or the session is temporary) |
 | `GET`  | `/api/Authentication/validationCode` | `UserLoginWithMultiFactor` | Send new MFA code (`429` with `Retry-After` beyond 2 per 10 minutes per user) |
 | `POST` | `/api/Authentication/ValidationCode` | `UserLoginWithMultiFactor` | Verify MFA code (`400` when invalid; the code is deleted after 5 failures) |
-| `POST` | `/api/Authentication/State` | — | Check if refresh token is still valid |
+| `POST` | `/api/Authentication/State` | — | Check if refresh token is still valid (`false` for a blank value) |
 | `POST` | `/api/Authentication/RecoverAccount` | Anonymous | Initiate account recovery (`204` whether or not the account exists; `429` with `Retry-After` beyond 2 per 10 minutes per user name or email) |
 | `POST` | `/api/Authentication/RecoverAccountValidation` | Anonymous | Validate recovery code (`400` when invalid; `429` with `Retry-After` beyond 10 per 10 minutes per user name or email) |
-| `POST` | `/api/Authentication/PasswordSetup` | `UserPasswordSetup / UserRecovery` | Set password (forced change or account recovery; single-use token; `400` when blank, `401` when the token was already used, `403` for `RegularUser`) |
+| `POST` | `/api/Authentication/PasswordSetup` | `UserPasswordSetup / UserRecovery` | Set password (forced change or account recovery; single-use token; `400` when blank or when a password rule is not met, `401` when the token was already used, `403` for `RegularUser`) |
 | `GET`  | `/api/Authentication/Permissions` | `RegularUser / Administrator` | Get current user permissions |
 | `GET`  | `/api/Authentication/VersionValidator/{v}/Latest` | Anonymous | Check if version is latest |
 | `GET`  | `/api/Authentication/VersionValidator/{v}` | Anonymous | Check if version is valid |
