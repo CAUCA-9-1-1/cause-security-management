@@ -10,46 +10,96 @@ Add basic JWT authentication to an Asp.Net core project.
 
 ## Upgrading to 11.2
 
-11.2 changes how credentials and sessions are stored and how they end. Nobody has to log out or change a password because of the upgrade: old values keep working and are converted when they are next used. The compile breaks are listed under [Breaking changes in 11.2](#breaking-changes-in-112). The reasons for the stored formats and the rollout date are in [docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md](docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md).
+11.2 changes how credentials and sessions are stored and how they end. It reads the 11.1 formats and the new ones at all times, and it keeps writing the 11.1 formats until the host turns the new ones on. Nobody has to log out or change a password because of the upgrade, and a rollback stays possible. The compile breaks are listed under [Breaking changes in 11.2](#breaking-changes-in-112). The reasons for the stored formats and the rollout are in [docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md](docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md).
 
 ### What changes
 
-- Passwords are stored with a salted slow hash (PBKDF2-SHA512, 210,000 iterations). A password stored in the 11.1 format still logs in and is replaced by the new format at that login.
-- Refresh tokens, access tokens and external-system API keys are stored as `sha256:` followed by 64 lower-case hexadecimal characters. A value stored in clear keeps working and is converted when it is next used. A presented value that starts with `sha256:` is never accepted.
+- Once the new formats are written (see [Turn on the new stored formats](#turn-on-the-new-stored-formats)), new and changed passwords are stored with a salted slow hash (PBKDF2-SHA512, 210,000 iterations), and a password stored in the 11.1 format is replaced at its next login. A password in either format logs in.
+- Once the new formats are written, refresh tokens, access tokens and external-system API keys are stored as `sha256:` followed by 64 lower-case hexadecimal characters. A value stored in clear keeps working and is converted when it is next used. A presented value that starts with `sha256:` is never accepted.
 - `POST api/Authentication/Logout` ends the caller's session.
 - A refresh is refused (401 `Token-Invalid`) when the user is inactive, must reset the password, lacks `RequiredPermissionForLogin`, or when the session is a temporary one.
 - Deactivating a user ends all of the user's sessions, and the permission gate treats an inactive user as having no permission.
 - The default access token lifetime is 15 minutes (it was 60).
 - A new password must meet the password rules (13 characters, a digit, a lower-case letter, an upper-case letter, a special character). Existing passwords are never re-checked.
+- Password hashing runs at most half the processor count at once. Past a 30-second wait, the login and password endpoints answer 503 (see [Busy password hashing](#busy-password-hashing)).
+- At login, expired sessions are deleted only for the API's own `Issuer`, so APIs that share a database keep each other's sessions.
 - `BaseExternalSystemManagementController` manages external systems and their keys.
 - `AuthorizeOrAntiforgeryAttribute` decides before the action runs.
 - The certificate issuer is compared with `StringComparison.Ordinal`.
 - The data access, authentication and management APIs that do I/O are asynchronous and take a `CancellationToken`.
 
-### Choose the rollout date
+### Turn on the new stored formats
 
-By default 11.2 writes the new formats as soon as it runs. A rolling update, or a rollback to 11.1, is then not transparent: 11.1 cannot read the new formats. To avoid this, set a date in the `InjectSecurityServices` options callback:
+By default 11.2 writes the 11.1 formats, and it reads both formats at all times. A host writes the new formats from the date set in `WriteNewStoredSecretFormatsFrom`, in the `APIConfig` section, with `PackageName` and the token lifetimes:
 
-```cs
-services.InjectSecurityServices<User>(options =>
-{
-    options.DelayStoredSecretUpgradeUntil(new DateTimeOffset(2027, 2, 15, 0, 0, 0, TimeSpan.Zero));
-});
+```json
+"APIConfig": {
+  "Issuer": "https://my-api.example.com/",
+  "PackageName": "My-Application-Name",
+  "AccessTokenLifeTimeInMinutes": 15,
+  "WriteNewStoredSecretFormatsFrom": "2027-02-15T05:00:00Z"
+}
 ```
 
-The date belongs to each registration, like `AllowMissingCurrentPasswordOnPasswordChangeUntil`. The time is read from `TimeProvider.System`, the server's UTC clock. 11.2 reads both formats at all times. What it writes depends on the date:
+| `WriteNewStoredSecretFormatsFrom` | What 11.2 writes |
+|---|---|
+| Absent (the default) | The 11.1 formats |
+| A past date | The new formats, from startup |
+| A future date | The 11.1 formats until that date, then the new formats, with no restart |
 
-| Value | Before the date (same as 11.1) | From the date, with no redeployment |
+| Value | 11.1 formats (the default) | New formats |
 |---|---|---|
 | Password | New and changed passwords use the 11.1 format (HMAC-SHA256 in hexadecimal). A login does not rewrite the stored value | New and changed passwords use PBKDF2. A login replaces an 11.1 hash, or a PBKDF2 hash with fewer iterations than configured |
 | Session tokens | Stored in clear | Stored as hashes. A clear row is converted when it is used by a refresh |
 | External-system API keys | A generated key is stored in clear. A login does not rewrite the stored key | A generated key is stored as a hash. A login replaces a clear key by its hash |
 
-Before the date, a rolling update and a rollback to 11.1 are transparent. After it, a rollback to 11.1 logs out the users whose session rows were converted, the users whose password was converted need a password reset, and an external system whose key was converted cannot log in until a key in clear is stored for it. Choose a date one to two weeks after the production deployment, once you are sure you will not roll back. Without the option, the new formats are written at once.
+The value is read once, at startup. The date is compared with the server's UTC clock (`TimeProvider.System`). At startup, one Information line of the category `Cause.SecurityManagement.Core.Services.Secrets.StoredSecretFormatPolicy` says which formats are written, and from when.
+
+Set the value only once every API that reads the same user, token or external-system tables runs 11.2 in production and is stable, and once you no longer plan to go back below 11.2. Before that, work through the [upgrade checklist](#upgrade-checklist), in particular the column widths and the host code that compares tokens or passwords itself. An API without the value keeps working next to one that has it, because 11.2 reads both formats.
+
+Rollback:
+
+- **Before the value is set or its date is reached:** a rolling update and a rollback to 11.1 are transparent, because 11.2 has written nothing that 11.1 cannot read.
+- **After the new formats were written:** to stop writing them, remove the value and restart the API. 11.2 then writes the 11.1 formats again and still reads the values already converted. 11.2 without the value is always a safe rollback target, so no 11.1 patch is needed. Never go back below 11.2: 11.1 cannot read the new formats, so the users whose session rows were converted are logged out, the users whose password was converted cannot log in until their password is reset, and an external system whose key was converted cannot log in until a key in clear is stored for it.
 
 ### Ship the APIs that share tables together
 
-11.1 cannot read the new formats. Every API that reads the same user table, token tables or external-system table must run 11.2 before the date passes (before the upgrade, when no date is set). An API left on 11.1 would refuse the users and systems whose rows were converted. With a delay date, a rolling update is safe as long as every pod runs 11.2 before the date. With no date, use a Recreate deployment, or accept that users handled by a new pod cannot log in on an old one during the rollout.
+11.1 cannot read the new formats. Every API that reads the same user table, token tables or external-system table must run 11.2 before any of them writes the new formats. Until then, a rolling update with 11.1 and 11.2 pods side by side is transparent, because 11.2 writes the 11.1 formats. An API left on 11.1 after the value is set would refuse the users and systems whose rows were converted.
+
+### Check the column widths
+
+The library's EF mappings declare 100 characters for `Password`, 100 for `RefreshToken`, 500 for `AccessToken` and 100 for `ApiKey`. A database created by scripts can have narrower columns. Before setting `WriteNewStoredSecretFormatsFrom`, check the real widths in each database:
+
+| Column | Minimum for the new formats | Stored value |
+|---|---|---|
+| User `Password` | 84 | PBKDF2 hash in base64 |
+| `RefreshToken` and `AccessToken` (user and external-system token tables) | 71 | `sha256:` and 64 hexadecimal characters |
+| External-system `ApiKey` | 71 | `sha256:` and 64 hexadecimal characters |
+
+The `AccessToken` columns must still hold the JWTs written in clear while the 11.1 formats are written. Trailing spaces of a stored value, such as the padding of a fixed-length column, are ignored.
+
+### Hosts on MariaDB
+
+The library's integration tests also run on MariaDB with a latin1 collation, which ignores case and trailing spaces. They cover the library's own repositories and endpoints only: a host on MariaDB still tests its own login, refresh, logout and external-system flows, and its own repositories, before production.
+
+### Busy password hashing
+
+Password hashes go through a gate: by default at most `max(1, Environment.ProcessorCount / 2)` run at once, and the others wait up to 30 seconds. Change both in the `InjectSecurityServices` options callback:
+
+```cs
+services.InjectSecurityServices<User>(options =>
+{
+    options.SetPasswordHashingConcurrency(2);
+    options.SetPasswordHashingWaitLimit(TimeSpan.FromSeconds(20));
+});
+```
+
+The gate is created by the first `InjectSecurityServices` call of a service collection: a later call does not change it. Past the wait limit, `IPasswordHashService` throws `PasswordHashingBusyException`, and these endpoints answer 503 with `Retry-After: 5`:
+
+- MVC: `Logon`, `PasswordSetup`, `POST api/users/password` and the `UserEdition` save;
+- Wolverine: `Logon` and `PasswordSetup`.
+
+The attempt is not counted as a failed one. For `PasswordSetup`, and for a recovery through `POST api/users/password`, the single-use token is already consumed: the user restarts the flow. This only happens when the process stays saturated for the whole wait limit. A host that calls `IPasswordHashService` or the password services from its own endpoints handles `PasswordHashingBusyException` the same way.
 
 ### Hosts that hash or compare passwords themselves
 
@@ -75,7 +125,9 @@ public class MyPasswordService(IPasswordHashService passwordHash)
 }
 ```
 
-`PasswordVerificationResult` is the one of `Microsoft.AspNetCore.Identity`. `VerifyAsync` reads the 11.1 format, the new format, and never verifies an empty stored value. `SuccessRehashNeeded` means the stored value is valid but should be replaced: it is returned for an 11.1 hash once the new formats are written, and for a hash with fewer iterations than configured. `HashAsync` writes the format in effect at that time (see the rollout date). At most `Environment.ProcessorCount` hashes run at once per process and the others wait asynchronously, until the request is cancelled. For an unknown user, call `VerifyAgainstDummyAsync` so that the work is the same as for a wrong password.
+`PasswordVerificationResult` is the one of `Microsoft.AspNetCore.Identity`. `VerifyAsync` reads the 11.1 format, the new format, ignores trailing spaces of the stored value, and never verifies an empty stored value. `SuccessRehashNeeded` means the stored value is valid but should be replaced: it is returned for an 11.1 hash once the new formats are written, and for a hash with fewer iterations than configured. `HashAsync` writes the format in effect at that time (see [Turn on the new stored formats](#turn-on-the-new-stored-formats)). Both go through the hashing gate and can throw `PasswordHashingBusyException` (see [Busy password hashing](#busy-password-hashing)). For an unknown user, call `VerifyAgainstDummyAsync` so that the work is the same as for a wrong password.
+
+A host that checks a password by comparing the stored value with a hash it computes itself, for example a "validate password" endpoint that does `user.Password == new PasswordGenerator().EncodePassword(password, packageName)`, keeps working while the 11.1 formats are written, and refuses every user whose password was converted once the new formats are written. Replace the comparison with `IPasswordHashService.VerifyAsync` before setting `WriteNewStoredSecretFormatsFrom`: a result other than `Failed` means the password is right.
 
 A host with its own repository of authenticable entities (a custom `IAuthenticableEntityRepository<T>`) must look the entity up by user name, with `GetActiveEntitiesByUserNameAsync`, and let the library verify the password.
 
@@ -84,10 +136,12 @@ A host with its own repository of authenticable entities (a custom `IAuthenticab
 The helpers behind the stored formats are public (namespace `Cause.SecurityManagement.Core.Services.Secrets`):
 
 - `StoredSecret.Hash(value)` returns `sha256:` and the hash of the value. It throws on a blank value, or on one that already starts with `sha256:`.
-- `StoredSecret.Matches(stored, presented)` compares in constant time. A hashed stored value matches the hash of the presented value; a clear stored value matches only the same clear value. An empty stored value, a blank presented value and a presented value that starts with `sha256:` never match.
-- `query.WhereStoredSecretMatches(column, presented)` builds one query that finds a row stored in either format. Confirm each returned row with `StoredSecret.Matches` in memory, which also removes the case-insensitive and trailing-space matches of some MariaDB collations.
+- `StoredSecret.Matches(stored, presented)` compares in constant time. A hashed stored value matches the hash of the presented value; a clear stored value matches only the same clear value, case included. Trailing spaces of the stored value are ignored. An empty stored value, a blank presented value and a presented value that starts with `sha256:` never match.
+- `query.WhereStoredSecretMatches(column, presented)` builds one query that finds a row stored in either format. Confirm each returned row in memory: `StoredSecret.Matches` is the strict rule. The library's own repositories accept a value stored in clear that the database matched, as 11.1 did, even when a MariaDB collation ignored a difference of case or trailing spaces, and log a Warning when the exact comparison disagrees. A hashed value must match exactly.
 - `TokenReader.ThrowExceptionWhenTokenIsNotValid` now refuses a blank presented value, an empty stored value and a presented value that starts with `sha256:`, and compares in constant time. A host that stores its own tokens in clear (a device token table, for example) keeps working; hashing those tables is the host's choice, with `StoredSecret`.
-- `IUserTokenGenerator` and `IEntityTokenGenerator<T>` still return the clear values to hand to the client. `AuthenticableEntityTokenGenerator<T>` stores the hashed copy and returns a copy with the clear values.
+- `IUserTokenGenerator` and `IEntityTokenGenerator<T>` still return the clear values to hand to the client. Once the new formats are written, `AuthenticableEntityTokenGenerator<T>` stores the hashed copy and returns a copy with the clear values.
+
+A host repository that finds a session by comparing the refresh token with `==` breaks once the new formats are written. This applies to a custom `IEntityTokenRepository<T>` or `IAuthenticableEntityRepository<T>`, for example the occupant token repository of a citizen portal that runs `FirstOrDefault(t => t.IdOccupant == id && t.RefreshToken == refreshToken)`. The library stores the hash, the client presents the clear value, the row is never found again, and every refresh answers 401. Move these lookups to `WhereStoredSecretMatches` and `StoredSecret.Matches` before setting `WriteNewStoredSecretFormatsFrom`. To detect such a repository, the login reads the session back once through `GetTokenAsync` after storing it; when the row cannot be found, an Error is logged with the entity id and the repository type, and the login continues.
 
 ### Seeding or scripting an external-system key
 
@@ -101,7 +155,7 @@ SELECT 'sha256:' || encode(sha256(convert_to('the-key', 'UTF8')), 'hex');
 SELECT CONCAT('sha256:', SHA2('the-key', 256));
 ```
 
-With MariaDB, the connection and the column must use a UTF-8 character set when the key has non-ASCII characters, otherwise the hash is not the one the library computes. A clear key inserted by hand keeps working, and is replaced by its hash at its next login once the rollout date has passed. A key shorter than 32 random bytes is easy to guess: generate keys with a cryptographic random generator, or with the management endpoints below.
+With MariaDB, the connection and the column must use a UTF-8 character set when the key has non-ASCII characters, otherwise the hash is not the one the library computes. A clear key inserted by hand keeps working, and is replaced by its hash at its next login once the new formats are written. A seeder that looks its own key up with `ApiKey == "the-key"` no longer finds it after that login and inserts it again; two active systems with the same key then make that login answer 500. Look a seeded system up by name, or with `WhereStoredSecretMatches`. If replacing a clear key by its hash fails, a Warning is logged and the login continues with the key as is. A key shorter than 32 random bytes is easy to guess: generate keys with a cryptographic random generator, or with the management endpoints below.
 
 ### Password rules
 
@@ -134,7 +188,7 @@ services.InjectSecurityServices<User>(options =>
 | `POST api/users/password` | `Password` |
 | `POST UserEdition` | `Login.Password`, merged with the FluentValidation errors |
 
-The check runs before a token is consumed or a current-password attempt is counted. The services throw `PasswordRulesNotMetException` (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`, `ChangePasswordFromRecoveryAsync`, `UpdatePasswordAsync`, `UpdateUserAsync`, `BaseAuthenticator.ChangePasswordAsync`) before writing anything, so a host that calls them directly must handle it, or call `IPasswordRuleValidator.GetUnmetRules(password)` first. The controllers resolve the validator from `RequestServices`: a host that builds its own service collection without `InjectSecurityServices` gets an `InvalidOperationException` on these endpoints. A front end with weaker checks gets the 400 until it is updated.
+The check runs before a token is consumed or a current-password attempt is counted. The services throw `PasswordRulesNotMetException` (`ChangePasswordAsync`, `ChangeOwnPasswordAsync`, `ChangePasswordFromRecoveryAsync`, `UpdatePasswordAsync`, `UpdateUserAsync`, `BaseAuthenticator.ChangePasswordAsync`) before writing anything, so a host that calls them directly must handle it, or call `IPasswordRuleValidator.GetUnmetRules(password)` first; otherwise its endpoint answers 500. The `UserEdition` save checks the rules before it calls the host's `WriteForEditionAsync`. The controllers resolve the validator from `RequestServices`: a host that builds its own service collection without `InjectSecurityServices` gets an `InvalidOperationException` on these endpoints. A front end with weaker checks gets the 400 until it is updated.
 
 ### Logout
 
@@ -146,7 +200,7 @@ The check runs before a token is consumed or a current-password attempt is count
 
 ### Access token lifetime
 
-The default access token lifetime is 15 minutes (it was 60). The refresh token lifetime stays 9 hours, and `RefreshTokenCanExpire = false` is still supported. A client that relies on the default refreshes four times more often. To keep another value, set `AccessTokenLifeTimeInMinutes` in the `APIConfig` section. Expired token rows of an entity are deleted at its login, only when `RefreshTokenCanExpire` is `true`.
+The default access token lifetime is 15 minutes (it was 60). The refresh token lifetime stays 9 hours, and `RefreshTokenCanExpire = false` is still supported. A client that relies on the default refreshes four times more often. To keep another value, set `AccessTokenLifeTimeInMinutes` in the `APIConfig` section. Check that every client refreshes its access token when it gets a 401. Expired token rows of an entity are deleted at its login, only when `RefreshTokenCanExpire` is `true`, and only the rows of the API's own `Issuer`: rows of another API that shares the database, and rows with no issuer, are kept. External-system session rows record their issuer from 11.2 on; older ones have none and are not deleted by the library.
 
 ### Rate limiting at the ingress
 
@@ -191,9 +245,9 @@ Unless said otherwise, a new `CancellationToken` is the last parameter and defau
 #### Repositories
 - `IUnitOfWorkRepository` is new, with `Task SaveChangesAsync(CancellationToken)`. It is the base of `IAuthenticableEntityRepository<T>` and `IEntityTokenRepository<T>`.
 - `IAuthenticableEntityRepository<T>` is no longer covariant (`out` removed). `GetEntityById` → `GetEntityByIdAsync`, `GetEntityByUsername` → `GetEntityByUsernameAsync`, `HasToken` → `HasTokenAsync`, `SaveChanges` removed (use `SaveChangesAsync`). `GetEntity(userName, password)` is replaced by `GetActiveEntitiesByUserNameAsync(userName, ct)`, which returns an `IReadOnlyList<T>`, and the password is verified by the library. New: `UpdatePasswordHashAsync(entityId, currentStoredHash, newHash, ct)`, a conditional update that returns a `bool`. A custom repository must implement the new members and the renamed ones.
-- `IEntityTokenRepository<T>`: `GetToken` → `GetTokenAsync`, `AddToken` → `AddTokenAsync`; `RemoveExistingTokenAsync` and `SaveChangesAsync` take a `CancellationToken`. New: `RemoveExpiredTokensAsync(entityId, now, ct)` and `RemoveSessionAsync(entityId, presentedAccessToken, presentedRefreshToken, ct)`. Stored values may be hashes: look rows up with `WhereStoredSecretMatches`.
-- `IUserRepository<TUser>` and `UserRepository<TUser>`: `GetPassword` → `GetPasswordAsync`, `UserNameAlreadyUsed` → `UserNameAlreadyUsedAsync`, `EmailIsAlreadyInUse` → `EmailIsAlreadyInUseAsync`, `Get` → `GetAsync`, `Any` → `AnyAsync`; the synchronous `SaveChanges` is removed.
-- `IExternalSystemRepository` and `ExternalSystemRepository<TUser>`: `GetById` → `GetByIdAsync`, `GetByApiKey` → `GetByApiKeyAsync`, `GetByCertificateSubject` → `GetByCertificateSubjectAsync`, `GetCurrentToken` → `GetCurrentTokenAsync`, `AddToken` → `AddTokenAsync`; `SaveChanges` is removed. New: `RemoveExpiredTokensAsync(systemId, now, ct)`, `RemoveAllTokensAsync(systemId, ct)`, `UpdateApiKeyAsync(id, currentStoredKey, newStoredKey, ct)`, `ApiKeyStillMatchesAsync(id, presentedKey, ct)` and `RemoveTokenAsync(tokenId, ct)`. `GetByApiKeyAsync` and `GetCurrentTokenAsync` read both formats. A host that implements the interface must add the new members.
+- `IEntityTokenRepository<T>`: `GetToken` → `GetTokenAsync`, `AddToken` → `AddTokenAsync`; `RemoveExistingTokenAsync` and `SaveChangesAsync` take a `CancellationToken`. New: `RemoveExpiredTokensAsync(entityId, issuer, now, ct)`, which deletes only the rows of that issuer (none for a blank issuer, never rows with no issuer), and `RemoveSessionAsync(entityId, presentedAccessToken, presentedRefreshToken, ct)`. Stored values may be hashes: look rows up with `WhereStoredSecretMatches` and confirm them with `StoredSecret.Matches` (see [Hosts with their own token tables or repositories](#hosts-with-their-own-token-tables-or-repositories)).
+- `IUserRepository<TUser>` and `UserRepository<TUser>`: `GetPassword` → `GetPasswordAsync`, `UserNameAlreadyUsed` → `UserNameAlreadyUsedAsync`, `EmailIsAlreadyInUse` → `EmailIsAlreadyInUseAsync`, `Get` → `GetAsync`, `Any` → `AnyAsync`; the synchronous `SaveChanges` is removed. Both constructors take an optional `ILogger<UserRepository<TUser>>` last.
+- `IExternalSystemRepository` and `ExternalSystemRepository<TUser>`: `GetById` → `GetByIdAsync`, `GetByApiKey` → `GetByApiKeyAsync`, `GetByCertificateSubject` → `GetByCertificateSubjectAsync`, `GetCurrentToken` → `GetCurrentTokenAsync`, `AddToken` → `AddTokenAsync`; `SaveChanges` is removed. New: `RemoveExpiredTokensAsync(systemId, issuer, now, ct)`, with the same issuer rule, `RemoveAllTokensAsync(systemId, ct)`, `UpdateApiKeyAsync(id, currentStoredKey, newStoredKey, ct)`, `ApiKeyStillMatchesAsync(id, presentedKey, ct)` and `RemoveTokenAsync(tokenId, ct)`. `GetByApiKeyAsync` and `GetCurrentTokenAsync` read both formats. A host that implements the interface must add the new members. `ExternalSystemRepository<TUser>` takes an optional `ILogger<ExternalSystemRepository<TUser>>` last.
 - `UserPermissionRepository.GetForUserAsync`, `GroupPermissionRepository.GetForUserAsync` and the synchronous `GetForUser` return nothing for an inactive user, in the same statement. A host with its own permission repository must add the `IsActive` filter, otherwise the gate keeps admitting an inactive user until their access token expires.
 
 #### Services
@@ -201,7 +255,7 @@ Unless said otherwise, a new `CancellationToken` is the last parameter and defau
 - `IAdministratorUserGenerator.EnsureAdminIsCreated` → `EnsureAdminIsCreatedAsync`.
 - `IExternalSystemAuthenticationService`: `Login` → `LoginAsync`, and `RefreshAccessTokenAsync` takes a `CancellationToken`. `LoginAsync` returns a copy of the stored session, not the stored row.
 - `IExternalSystemManagementService`, `ExternalSystemManagementService<TUser>`, `ExternalSystemKeyOutcome`, `ExternalSystemKeyResult`, `ExternalSystemCreationDtoValidator`, `ExternalSystemDto`, `ExternalSystemCreationDto` and `ExternalSystemKeyDto` are new (see [External-system management controller](#external-system-management-controller)).
-- New: `StoredSecret`, `StoredSecretQueryableExtensions.WhereStoredSecretMatches`, `IStoredSecretFormatPolicy`, `IPasswordHashService`, `IPasswordRuleValidator`, `PasswordRuleOptions`, `PasswordRule`, `PasswordRulesNotMetException`, `PasswordRuleTranslationKeys` and `PasswordRuleValidatorExtensions.EnsurePasswordMeetsRules`. `InjectSecurityServices` registers them, together with `TimeProvider.System`, when they are not registered yet.
+- New: `StoredSecret`, `StoredSecretQueryableExtensions.WhereStoredSecretMatches`, `IStoredSecretFormatPolicy`, `IPasswordHashService`, `IPasswordRuleValidator`, `PasswordRuleOptions`, `PasswordRule`, `PasswordRulesNotMetException`, `PasswordRuleTranslationKeys`, `PasswordRuleValidatorExtensions.EnsurePasswordMeetsRules` and `PasswordHashingBusyException`. `InjectSecurityServices` registers them, together with `TimeProvider.System`, when they are not registered yet.
 - `PasswordGenerator` is `[Obsolete]`: it still works and produces the 11.1 format. Move to `IPasswordHashService`.
 
 #### Authenticators, refreshers and token generators
@@ -209,7 +263,7 @@ Unless said otherwise, a new `CancellationToken` is the last parameter and defau
 - `BaseAuthenticator` protected members: `GenerateTokenIfEntityCanLogInAsync` takes a `CancellationToken`; `GetEntity(Guid)` → `GetEntityAsync(Guid, ct)`; `GetEntity(string, string)` → `GetEntityAsync(string, string, ct)`; `CanLogIn` → `CanLogInAsync`; `HasRequiredPermissionToLogIn` → `HasRequiredPermissionToLogInAsync`. A subclass that overrides one must follow.
 - `IEntityTokenRefresher`, `IUserTokenRefresher` and `BaseEntityTokenRefresher`: `GetNewAccessTokenAsync` takes a `CancellationToken`. New: `EndSessionAsync(entityId, presentedAccessToken, presentedRefreshToken, ct)` on `IEntityTokenRefresher`, and `protected virtual HasRequiredPermissionForLoginAsync` on `BaseEntityTokenRefresher` (returns `true`). A custom `IEntityTokenRefresher` must implement `EndSessionAsync`.
 - `CanRefreshToken` keeps its signature and now runs after the library's own checks (inactive user, password to reset, temporary session, login permission). An override can only add refusals.
-- `IEntityTokenGenerator<T>`, `IUserTokenGenerator`, `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>`: `GenerateEntityTokenAsync` and `GenerateUserTokenAsync` take a `CancellationToken`. The stored values are hashes once the rollout date has passed; the returned copy carries the clear values.
+- `IEntityTokenGenerator<T>`, `IUserTokenGenerator`, `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>`: `GenerateEntityTokenAsync` and `GenerateUserTokenAsync` take a `CancellationToken`. The stored values are hashes once the new formats are written; the returned copy carries the clear values. After storing a session, `AuthenticableEntityTokenGenerator<T>` reads it back once and logs an Error when the repository cannot find it.
 - `TokenGenerator.DefaultAccessTokenLifetimeInMinutes` is 15 (it was 60).
 - `TokenReader.ThrowExceptionWhenTokenIsNotValid` refuses blank, empty-stored and `sha256:` values, and compares in constant time.
 - `CertificateValidator` compares the issuer suffix with `StringComparison.Ordinal`.
@@ -223,9 +277,10 @@ A subclass that calls one of these must pass the new parameters, in this order.
 - `AdministratorUserGenerator<TUser>(ISecurityContext<TUser>, IPasswordHashService)`.
 - `BaseEntityTokenRefresher<TEntity, TEntityToken>` takes `IStoredSecretFormatPolicy` after `IOptions<SecurityConfiguration>`, before the optional `IDeviceManager`.
 - `UserTokenRefresher<TUser>`: `(IUserRepository<TUser>, ITokenGenerator, ITokenReader, IOptions<SecurityConfiguration>, IUserPermissionService, IStoredSecretFormatPolicy, IDeviceManager = null)`. Its `HasRequiredPermissionForLoginAsync` is sealed. A subclass, such as a mobile host's, must pass the two new services.
-- `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>` take `IStoredSecretFormatPolicy` before the optional `IDeviceManager`.
+- `AuthenticableEntityTokenGenerator<T>` and `UserTokenGenerator<TUser>` take `IStoredSecretFormatPolicy` before the optional `IDeviceManager`, and an optional logger after it (`ILogger` and `ILogger<UserTokenGenerator<TUser>>`).
 - `ExternalSystemAuthenticationService(IExternalSystemRepository, ITokenReader, ITokenGenerator, IStoredSecretFormatPolicy, IOptions<SecurityConfiguration>, ILogger logger = null)`.
-- `StoredSecretFormatPolicy(TimeProvider, DateTimeOffset? upgradeDelayedUntil = null)`.
+- `StoredSecretFormatPolicy(TimeProvider, IOptions<SecurityConfiguration>, ILogger<StoredSecretFormatPolicy> logger = null)`.
+- `UserRepository<TUser>` and `ExternalSystemRepository<TUser>` take an optional logger last (see [Repositories](#repositories)).
 - `InvalidTokenUserException(token, refreshToken, userId, Exception innerException)` is a new overload.
 
 #### Controllers and endpoints
@@ -234,6 +289,7 @@ A subclass that calls one of these must pass the new parameters, in this order.
 - `BaseUserManagementController`: `DeleteUser`, `ChangePassword`, `UserNameAlreadyExist` and `EmailIsAlreadyInUse` return `Task<ActionResult>`. An override of one of them must change its signature and `await` its work.
 - New 400 on `PasswordSetup`, `POST api/users/password` and `POST UserEdition` when a new password breaks the rules (see [Password rules](#password-rules)).
 - New 401 `Token-Invalid` cases on `Refresh` (see [Refresh](#refresh)).
+- New 503 with `Retry-After` on `Logon`, `PasswordSetup`, `POST api/users/password` and the `UserEdition` save when password hashing stays busy (see [Busy password hashing](#busy-password-hashing)).
 - New abstract `BaseExternalSystemManagementController` (route `ExternalSystemManagement`).
 
 #### Wolverine
@@ -242,29 +298,45 @@ Routes are unchanged. Each handler takes a `CancellationToken` without a default
 - `ExternalSystemLogonEndpoint.Handle` → `HandleAsync`, and `HandleLegacy` → `HandleLegacyAsync`.
 - `SetPasswordEndpoint.HandleAsync` takes an `IPasswordRuleValidator` parameter, injected by Wolverine, and answers the 400 described above.
 - Every other handler (logon, recovery, validation code, refresh, sagas) takes a `CancellationToken`.
+- `Logon` and `PasswordSetup` answer 503 with `Retry-After` when password hashing stays busy.
 - There is no logout and no external-system management endpoint in the Wolverine package.
 
 #### Options
-- New in `SecurityManagementOptions`: `DelayStoredSecretUpgradeUntil(DateTimeOffset)`, `ConfigurePasswordRules(Action<PasswordRuleOptions>)` and `DisablePasswordRules()`.
+- New in `SecurityManagementOptions`: `ConfigurePasswordRules(Action<PasswordRuleOptions>)`, `DisablePasswordRules()`, `SetPasswordHashingConcurrency(int)` and `SetPasswordHashingWaitLimit(TimeSpan)`.
+- New in `SecurityConfiguration`: `WriteNewStoredSecretFormatsFrom` (`DateTimeOffset?`, see [Turn on the new stored formats](#turn-on-the-new-stored-formats)).
 
 #### Behaviour
 - A login looks the user up by exact user name among the active users and verifies the password in memory against each candidate. An unknown user costs the same hash work as a wrong password. A stored empty password never verifies.
 - The login permission check goes through `IUserPermissionService.HasPermissionAsync`, the same path as the permission gate. A host-supplied service that does not override it falls back to its synchronous `HasPermission`.
 - `DeactivateUserAsync`, and `UpdateUserAsync` with `IsActive = false`, delete all of the user's token rows after the save.
-- At login, the expired token rows of the entity are deleted (users and external systems), only when `RefreshTokenCanExpire` is `true`.
+- At login, the expired token rows of the entity are deleted (users and external systems), only when `RefreshTokenCanExpire` is `true`, and only for the API's own `Issuer`. External-system session rows now record the issuer.
+- 11.2 writes the 11.1 formats until `WriteNewStoredSecretFormatsFrom` is set and reached, and reads both formats at all times.
+- A value stored in clear that the database matched is accepted, as in 11.1, with a Warning when the exact comparison disagrees (MariaDB case or trailing spaces). A hashed value must match exactly. `TokenReader` stays strict.
+- When replacing an external-system key by its hash fails, a Warning is logged and the login continues.
+- Password hashing waits at most 30 seconds by default for a free slot, then throws `PasswordHashingBusyException`.
 - A login that races a key change or a deactivation of an external system fails and leaves no session.
 - Two logins of the same user in the same second, with no device manager, produce identical access tokens (as in 11.1, there is no `jti` claim), so a logout by bearer token removes both sessions.
 
 ### Upgrade checklist
 
-1. Choose the rollout date and call `DelayStoredSecretUpgradeUntil` (or accept the immediate change).
-2. Update every API that shares the user, token or external-system tables, and deploy them all before the date.
-3. Fix the compile breaks listed above, starting with custom repositories, authenticators, token refreshers and overrides of `UpdateUser`, `EnsureAdminIsCreated` and the user management actions.
-4. Replace host code that uses `PasswordGenerator` with `IPasswordHashService`.
-5. Check that clients and front ends meet the password rules, and handle the new 400.
-6. Check clients that depend on a 60-minute access token.
+Upgrade, with `WriteNewStoredSecretFormatsFrom` left out:
+
+1. Fix the compile breaks listed above, starting with custom repositories, authenticators, token refreshers and overrides of `UpdateUser`, `EnsureAdminIsCreated` and the user management actions.
+2. Replace host code that uses `PasswordGenerator` with `IPasswordHashService`, including code that compares a stored password with a hash it computes (`VerifyAsync`).
+3. Move every host repository that compares refresh tokens with `==` to `WhereStoredSecretMatches` and `StoredSecret.Matches`.
+4. Handle `PasswordRulesNotMetException` and `PasswordHashingBusyException` where the host calls the password services itself.
+5. Check that clients and front ends meet the password rules, and handle the new 400 and the 503.
+6. Check clients that depend on a 60-minute access token: each must refresh on a 401.
 7. Add the ingress rate limit, and check the `ssl-client-*` headers at every ingress.
-8. Add `BaseExternalSystemManagementController` where external systems are managed by people, and call `POST api/Authentication/Logout` from clients that have a sign-out action.
+8. On MariaDB, test the host's own login, refresh, logout and external-system flows.
+9. Add `BaseExternalSystemManagementController` where external systems are managed by people, and call `POST api/Authentication/Logout` from clients that have a sign-out action.
+10. Deploy every API that shares the user, token or external-system tables. A rollback to 11.1 is still transparent.
+
+Then, once every one of these APIs runs 11.2 stably:
+
+11. Check the real column widths: at least 84 for the password, 71 for the refresh and access tokens, 71 for the API key (see [Check the column widths](#check-the-column-widths)).
+12. Set `WriteNewStoredSecretFormatsFrom` and check the startup line. From then on, roll back by removing the value and restarting, never below 11.2.
+13. Watch the logs for the Error of a token repository that cannot find the session it just stored.
 
 # Usage
 ### appsettings.json
@@ -294,6 +366,8 @@ Three more settings can also be added in the APIConfig section when needed and h
 You can also specify a permission to allow a user to login:
 - "RequiredPermissionForLogin": "permissionName".
 - "RequiredPermissionForAllGroupsAccess": "permissionName". Holders of this permission count as having access to every group (`IUserGroupPermissionService`, used by `UserManagementService.UpdateUserGroup`); without it, only groups flagged `AssignableByAllUsers` are accessible. An empty value grants all-groups access to nobody, so configure it in every environment that relies on it. `GroupManagement` does not read this setting; it relies on the hooks of `BaseGroupManagementController`.
+
+- "WriteNewStoredSecretFormatsFrom": "2027-02-15T05:00:00Z". Absent by default: the 11.1 formats of stored passwords, session tokens and API keys are written. See [Turn on the new stored formats](#turn-on-the-new-stored-formats) before setting it.
 
 
 ### Models
@@ -389,7 +463,7 @@ Migration notes:
 #### Breaking changes: login
 Login no longer accepts a temporary password stored in clear text. `IAuthenticableEntityRepository<T>.GetEntityWithTemporaryPassword` was removed, together with the protected `BaseAuthenticator.GetEntityWithTemporaryPassword` hook; `LoginAsync` now hashes the submitted password and compares it with the stored value (since 11.2, through `IPasswordHashService`: see [Upgrading to 11.2](#upgrading-to-112)). A user flagged `PasswordMustBeResetAfterLogin` still logs in with the `UserPasswordSetup` role, but only with a password stored in its hashed form.
 
-A host that still has rows with a clear-text `Password` must hash them before upgrading, otherwise those users can no longer log in. The stored value is the HMAC-SHA256 of the password, keyed with `SecurityConfiguration.PackageName`, written as uppercase hexadecimal. This is the 11.1 format, which `PasswordGenerator.EncodePassword` produced: 11.2 still verifies it and replaces it at the next login, and `PasswordGenerator` is obsolete (see [Upgrading to 11.2](#upgrading-to-112)). With PostgreSQL and the `pgcrypto` extension:
+A host that still has rows with a clear-text `Password` must hash them before upgrading, otherwise those users can no longer log in. The stored value is the HMAC-SHA256 of the password, keyed with `SecurityConfiguration.PackageName`, written as uppercase hexadecimal. This is the 11.1 format, which `PasswordGenerator.EncodePassword` produced: 11.2 still verifies it and, once the new formats are written, replaces it at the next login, and `PasswordGenerator` is obsolete (see [Upgrading to 11.2](#upgrading-to-112)). With PostgreSQL and the `pgcrypto` extension:
 ```sql
 UPDATE "Users"
 SET "Password" = upper(encode(hmac("Password", '<PackageName>', 'sha256'), 'hex'))
@@ -903,7 +977,7 @@ public class ExternalSystemManagementController(
 | `POST` | `ExternalSystemManagement/{externalSystemId}/key` | `200` `ExternalSystemKeyDto` with the new key, `Cache-Control: no-store` | `404` unknown id; `409` `externalSystems.key.certificateSystem` or `externalSystems.key.inactiveSystem`; `401`; `403` |
 | `DELETE` | `ExternalSystemManagement/{externalSystemId}` | `204`, also when the system was already inactive | `404` unknown id; `401`; `403` |
 
-- The key is 32 random bytes, encoded in base64url. It is returned once, by the response that creates it, and can never be read again: the library stores it hashed (once the [rollout date](#choose-the-rollout-date) has passed). Show it to the person once and do not log it.
+- The key is 32 random bytes, encoded in base64url. It is returned once, by the response that creates it, and no endpoint returns it again. The library stores it hashed once the new formats are written, and in clear before that (see [Turn on the new stored formats](#turn-on-the-new-stored-formats)). Show it to the person once and do not log it.
 - Only token systems get a key. A certificate system can be listed and deactivated, and a new key for it answers 409, like for an inactive system. The 409 detail is a translation key.
 - A new key and a deactivation delete the sessions of the system. An access token already issued stays valid until it expires (15 minutes by default). The sessions are deleted after the save, not in the same transaction: repeat the call if it fails after the save.
 - Names are unique, compared case-insensitively on the trimmed name. This is checked on creation, not enforced by an index: two simultaneous creations can both succeed. There is no `Location` header on the `201`, because there is no GET-by-id route.

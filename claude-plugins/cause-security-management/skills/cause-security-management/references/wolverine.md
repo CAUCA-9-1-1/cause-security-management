@@ -75,6 +75,8 @@ OData group feed stays the host's responsibility, as with MVC.
   endpoint in the Wolverine package: a Wolverine host that needs them keeps the MVC controllers beside it.
 - `/api/Authentication/PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery`, with the
   same single-use token rule as MVC.
+- `Logon` and `PasswordSetup` answer 503 + `Retry-After` when password hashing stays busy past the wait
+  limit, as on MVC (see [setup.md](setup.md)).
 
 Sagas:
 - `UserLoginSaga`, correlated on the user id: `StartUserLogin(userId)` after a login returning

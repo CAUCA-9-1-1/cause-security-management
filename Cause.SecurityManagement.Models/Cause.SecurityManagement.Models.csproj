@@ -15,19 +15,22 @@
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageReleaseNotes>
 11.2.0 - Credentials and sessions. Breaking changes, all described in the README section "Upgrading to
-11.2": passwords are stored with PBKDF2-HMAC-SHA512 (210,000 iterations) and earlier hashes are upgraded at
-the next successful login; refresh tokens, access tokens and external-system API keys are stored as
-"sha256:" + 64 hex characters, and rows stored in clear keep working and are converted on use. Nobody has to
-log out or change a password. DelayStoredSecretUpgradeUntil(date) keeps writing the 11.1 formats until a
-date, so a rolling update or a rollback stays transparent; APIs that share a database must all run 11.2
-before that date. New: POST api/Authentication/Logout; IPasswordHashService replaces PasswordGenerator
-(obsolete); password rules on new passwords (400 with translation keys, configurable); the
-BaseExternalSystemManagementController (list, create, new key, deactivate). A refresh is refused when the
-user is inactive, must reset the password, lacks the login permission or the session is temporary;
-deactivation ends sessions; the default access token lasts 15 minutes. Credential and session APIs are
-asynchronous with a CancellationToken; several constructors and repository interfaces changed.
-All published packages must be upgraded together. See
-docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md.
+11.2". 11.2 reads both the 11.1 and the new stored formats, and writes the 11.1 formats by default. A host
+writes the new formats from the date set in SecurityConfiguration.WriteNewStoredSecretFormatsFrom
+(appsettings), once every API on its database runs 11.2: passwords are then stored with PBKDF2-HMAC-SHA512
+(210,000 iterations) and earlier hashes are upgraded at the next successful login; refresh tokens, access
+tokens and external-system API keys are stored as "sha256:" + 64 hex characters, and rows stored in clear
+keep working and are converted on use. Nobody has to log out or change a password. Removing the value and
+restarting returns to the 11.1 formats, so 11.2 without it is always a safe rollback target. New: POST
+api/Authentication/Logout; IPasswordHashService replaces PasswordGenerator (obsolete); password rules on new
+passwords (400 with translation keys, configurable); the BaseExternalSystemManagementController (list,
+create, new key, deactivate). Password hashing runs at most half the processor count at once (configurable);
+when it stays busy past the wait limit, the login and password endpoints answer 503 with Retry-After. A
+refresh is refused when the user is inactive, must reset the password, lacks the login permission or the
+session is temporary; deactivation ends sessions; expired sessions are purged only for the API's own issuer;
+the default access token lasts 15 minutes. Credential and session APIs are asynchronous with a
+CancellationToken; several constructors and repository interfaces changed. All published packages must be
+upgraded together. See docs/adr/records/2026-12-03-stored-secret-formats-and-upgrade-date.md.
 
 11.1.1 - Follow-up to 11.1.0 from the first upgrades. POST password (BaseUserManagementController) now
 slows a user down after 5 wrong current passwords, like Logon (429 with Retry-After). A current password

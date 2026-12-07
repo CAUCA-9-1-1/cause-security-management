@@ -13,7 +13,8 @@ Wolverine HTTP, read this file for the configuration and the DbContext, then [wo
   "PackageName": "My-Application-Name",
   "SecretKey": "<from the secret store, never committed>",
   "CertificateIssuers": [],
-  "MinimalVersion": "1.0.0"
+  "MinimalVersion": "1.0.0",
+  "WriteNewStoredSecretFormatsFrom": "2027-02-15T05:00:00Z"
 },
 "KeycloakConfiguration": {
   "Url": "https://keycloak.example.com",
@@ -39,6 +40,7 @@ Wolverine HTTP, read this file for the configuration and the DbContext, then [wo
 | `RequiredPermissionForAllGroupsAccess` | `null` | Read by `IUserGroupPermissionService` (used by `UserManagementService.UpdateUserGroup`): a user without this tag reaches only groups marked `AssignableByAllUsers`. **Empty or missing grants all-groups access to nobody.** The management controllers ignore it; enforce the rule in their hooks |
 | `CertificateIssuers` | — | Accepted suffixes of the `ssl-client-issuer-dn` header for certificate authentication, compared with `StringComparison.Ordinal` (case-sensitive) since 11.2. **Empty or missing accepts any issuer** |
 | `MinimalVersion`, `LatestVersion` | — | Mobile client version checks (`VersionValidator` endpoints), semantic versions |
+| `WriteNewStoredSecretFormatsFrom` | `null` | `DateTimeOffset`. Absent: 11.2 writes the 11.1 formats (HMAC passwords with no rehash at login, clear token rows, clear API keys). Past date: the new formats from startup. Future date: from that date, with no restart. Both formats are always read. Read once at startup, which logs one Information line naming the formats written. Set it only once every API sharing the same user, token or external-system tables runs 11.2 stably and the column widths are checked. To roll back, remove it and restart 11.2; never go below 11.2 once new formats were written |
 
 `KeycloakConfiguration`: `Url`, `Realm`, `ClientId`, `Resource` (also the audience),
 `MetadataAddress`, `ValidIssuer`, `AuthorizationUrl`, `SslRequired` (default `true`),
@@ -173,7 +175,8 @@ app.UseAuthorization();
 | `DisableLogonThrottling()` | Turns off only the `Logon` slowdown and the optional client-address lock; the other request limits stay on |
 | `UseLogonLockByClientAddress()` | Adds the 15-minute lock per user name and client address on `Logon`. Only for an API that sees real client addresses |
 | `UseCustomAuthenticationScheme(scheme)` | Changes the `AuthorizationType` returned in `LoginResult` (default `Bearer`) and the second scheme of `apicertificatepolicy`. It changes no `AddAuthorizationFor*` policy |
-| `DelayStoredSecretUpgradeUntil(date)` | Before `date`, still writes the 11.1 formats (HMAC passwords with no rehash at login, clear token rows, clear generated API keys); from `date`, writes the new ones with no redeployment. Both formats are always read. The date belongs to this registration and is read from `TimeProvider.System`. Without it the new formats are written at once. Recommended: one to two weeks after the production deployment. Every API sharing the same tables must run 11.2 before the date |
+| `SetPasswordHashingConcurrency(n)` | How many PBKDF2 hashes run at once; default `max(1, ProcessorCount / 2)`, at least 1. Taken from the first `InjectSecurityServices` call of a service collection |
+| `SetPasswordHashingWaitLimit(time)` | How long a hash waits for a free slot; default 30 s. Past it, `PasswordHashingBusyException`: 503 + `Retry-After: 5` on `Logon`, `PasswordSetup`, `POST api/users/password`, the `UserEdition` save and Wolverine `Logon`/`PasswordSetup`, not counted as a failed attempt. Taken from the first `InjectSecurityServices` call |
 | `ConfigurePasswordRules(rules => ...)` | Changes the rules of a new password (`MinimumLength` 13, `RequireDigit`, `RequireLowercase`, `RequireUppercase`, `RequireSpecialCharacter`, `SpecialCharacters`) |
 | `DisablePasswordRules()` | Accepts any new password |
 | `SendEmailWhenUserAreBeingModified<T>()` | `IEmailForUserModificationSender` |
@@ -186,7 +189,7 @@ app.UseAuthorization();
 
 The MFA, current-password, throttling and scheme settings are **static** on `SecurityManagementOptions`. Each
 `new SecurityManagementOptions()` (so each `InjectSecurityServices` call) turns MFA off, requires the
-current password again (no transition date) and turns throttling back on. Call `InjectSecurityServices` once per process.
+current password again (no transition date) and turns throttling back on. The hashing gate comes from the first call instead. Call `InjectSecurityServices` once per process. The stored-secret format is configuration (`WriteNewStoredSecretFormatsFrom`), not an option, so a second call does not change it.
 
 ## Password flows
 
@@ -207,8 +210,11 @@ current password again (no transition date) and turns throttling back on. Call `
   (README, "Breaking changes: login").
 - Storage: PBKDF2-SHA512, 210,000 iterations, via `IPasswordHashService` (`HashAsync`, `VerifyAsync`,
   `VerifyAgainstDummyAsync`). The 11.1 format (HMAC-SHA256 hex keyed by `PackageName`) still verifies and
-  is replaced at that login (`SuccessRehashNeeded`), unless `DelayStoredSecretUpgradeUntil` is in the
-  future. An empty stored value never verifies. `PasswordGenerator` is obsolete: a host that hashed or
+  is replaced at that login (`SuccessRehashNeeded`) once the new formats are written
+  (`WriteNewStoredSecretFormatsFrom`); until then new passwords keep the 11.1 format. An empty stored value
+  never verifies; trailing spaces of a stored value are ignored. A host that compares
+  `user.Password == EncodePassword(...)` itself (a "validate password" endpoint) must move to `VerifyAsync`
+  before the new formats are written. `PasswordGenerator` is obsolete: a host that hashed or
   compared passwords itself moves to `IPasswordHashService`. A custom `IAuthenticableEntityRepository<T>`
   must look the entity up with `GetActiveEntitiesByUserNameAsync` and implement `UpdatePasswordHashAsync`.
 - Rules: a new password (password setup, change, recovery, administrator save through `UserEdition`) must
@@ -219,6 +225,10 @@ current password again (no transition date) and turns throttling back on. Call `
   (`POST api/users/password`) or `Login.Password` (`UserEdition`). The services throw
   `PasswordRulesNotMetException`; `IPasswordRuleValidator.GetUnmetRules` checks a host flow. Existing
   passwords are never re-checked; front ends with weaker checks get the 400 until updated.
+- Password hashes go through a gate (see `SetPasswordHashingConcurrency`, `SetPasswordHashingWaitLimit`). For
+  `PasswordSetup` and a recovery through `POST api/users/password`, a 503 comes after the single-use token
+  was consumed: the user restarts the flow. Host code that calls the password services handles
+  `PasswordHashingBusyException`, and `PasswordRulesNotMetException`, which would otherwise be a 500.
 - Login costs one PBKDF2 computation (about 80 ms of one core). The library's slowdown is per user name:
   rate-limit `POST api/Authentication/Logon` per client address at the ingress for an internet-facing host.
 - All service members are async with a `CancellationToken` (`ChangePasswordAsync`,
@@ -262,8 +272,11 @@ public class DeviceAuthenticationController(
 It inherits `Logon`, `Refresh`, `State`, `Logout`, `RecoverAccount`, `RecoverAccountValidation`,
 `PasswordSetup` and the MFA `validationCode` routes. `Logout` calls `IEntityTokenRefresher.EndSessionAsync`
 and the repository's `RemoveSessionAsync`, which a custom refresher and token repository must implement
-along with `RemoveExpiredTokensAsync`. Token rows may be stored hashed: look them up with
-`WhereStoredSecretMatches` and confirm with `StoredSecret.Matches`.
+along with `RemoveExpiredTokensAsync(entityId, issuer, now, ct)` (delete only that issuer's expired rows,
+none for a blank issuer). Once the new formats are written, token rows are stored hashed: look them up
+with `WhereStoredSecretMatches` and confirm with `StoredSecret.Matches`, never with
+`t.RefreshToken == refreshToken`, or every refresh answers 401. The login reads the stored session back
+through `GetTokenAsync` and logs an Error naming the repository type when it cannot find it.
 
 An authenticator deriving from `BaseAuthenticator<TEntity, TEntityToken>` must implement two abstract
 hooks around `ChangePasswordAsync`: `OnPasswordChangingAsync` runs before the new password is saved

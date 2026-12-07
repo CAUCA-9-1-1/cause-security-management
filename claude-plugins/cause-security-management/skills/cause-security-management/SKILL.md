@@ -18,7 +18,7 @@ description: >
 # Cause.SecurityManagement
 
 Packages 11.2, `net10.0` and `net11.0`. Source: the `cause-security-management` repository
-(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.2 source on 2026-12-03.
+(GitHub `CAUCA-9-1-1`). Every fact below was checked against the 11.2 source on 2026-12-07.
 
 | Package | Content | Published |
 |---|---|---|
@@ -34,7 +34,7 @@ example `InjectSecurityServices` takes one type argument (some README examples s
 11.2) and the refresh token 540.
 
 When a host is moving from 11.1, read the README section "Upgrading to 11.2": it lists every
-compile break, the rollout date and the ship-together rule.
+compile break, how to turn on the new stored formats, the column widths and the ship-together rule.
 
 A typical host combines `AddTokenAuthentication`, a `FallbackPolicy` built by hand with
 `AddAuthorizationCore` and `AddPermissionBasedAuthorization`, all registered from one security
@@ -133,23 +133,45 @@ or review.
 - A host `BaseAuthenticator` subclass must implement `OnPasswordChangingAsync` and
   `OnPasswordChangedAsync`. Login compares hashed passwords only: hash any clear-text `Password` rows
   before upgrading.
-- Passwords are stored with PBKDF2-SHA512 (210,000 iterations). An 11.1 hash (64 hex characters) still
-  logs in and is replaced at that login. A host that hashes or compares passwords itself uses
-  `IPasswordHashService` (`HashAsync`, `VerifyAsync`, `SuccessRehashNeeded`), not the obsolete
-  `PasswordGenerator`.
+- Once the new formats are written, passwords are stored with PBKDF2-SHA512 (210,000 iterations) and an
+  11.1 hash (64 hex characters) is replaced at its next login; both always log in. A host that hashes or
+  compares passwords itself uses `IPasswordHashService` (`HashAsync`, `VerifyAsync`, `SuccessRehashNeeded`),
+  not the obsolete `PasswordGenerator`. A host check such as `user.Password == EncodePassword(...)` (a
+  "validate password" endpoint) refuses converted users: replace it with `VerifyAsync`.
 - A new password must meet the password rules (13 characters, digit, lower, upper, special character);
   failure is a 400 with the keys `password.minimumLength`, `password.digit`, `password.lowercase`,
   `password.uppercase`, `password.specialCharacter`, and services throw `PasswordRulesNotMetException`.
   Existing passwords are never re-checked. `ConfigurePasswordRules` and `DisablePasswordRules` change them.
-- `options.DelayStoredSecretUpgradeUntil(date)` keeps writing the 11.1 formats (passwords, clear token
-  rows, clear API keys) until the date, so a rolling update or a rollback stays transparent. Without it
-  the new formats are written at once, and 11.1 cannot read them: every API sharing the same user, token
-  or external-system tables must run 11.2 before the date.
+- 11.2 reads both formats but **writes the 11.1 formats by default** (HMAC passwords with no rehash at
+  login, clear token rows, clear API keys). `APIConfig:WriteNewStoredSecretFormatsFrom` (a `DateTimeOffset`)
+  turns the new formats on: absent = 11.1 formats, past date = now, future date = from then with no
+  restart. One Information line at startup says which formats are written. Set it only once every API
+  sharing the same user, token or external-system tables runs 11.2 stably. Rollback: remove the value and
+  restart 11.2 (always safe); never go below 11.2 once new formats were written (converted users are
+  logged out or locked out on 11.1).
+- Before setting it, check the real column widths (scripts may differ from the mappings): password at least
+  84, refresh and access token at least 71, API key at least 71.
+- PBKDF2 hashing runs at most `max(1, ProcessorCount / 2)` at once and waits at most 30 s
+  (`SetPasswordHashingConcurrency`, `SetPasswordHashingWaitLimit`, taken from the first
+  `InjectSecurityServices` call). Past that: 503 + `Retry-After` on `Logon`, `PasswordSetup`,
+  `POST api/users/password`, the `UserEdition` save (MVC) and Wolverine `Logon`/`PasswordSetup`; not a
+  failed attempt, but a `PasswordSetup` or recovery token is already consumed (the user restarts the flow).
+  Host code calling the services handles `PasswordHashingBusyException`, and `PasswordRulesNotMetException`
+  (otherwise a 500).
 
 **Sessions**
-- Refresh and access tokens and external-system API keys are stored as `sha256:` + 64 hex. A clear row
-  keeps working and is converted when used (once the date has passed). A presented value that starts
-  with `sha256:` is refused. A host's own token table uses `StoredSecret.Hash` / `StoredSecret.Matches`.
+- Once the new formats are written, refresh and access tokens and external-system API keys are stored as
+  `sha256:` + 64 hex, and a clear row is converted when used. A presented value that starts with `sha256:`
+  is refused. A host's own token table uses `StoredSecret.Hash` / `StoredSecret.Matches`.
+- A host repository (custom `IEntityTokenRepository<T>` / `IAuthenticableEntityRepository<T>`) that finds a
+  session with `t.RefreshToken == refreshToken` breaks once the new formats are written (every refresh
+  401). Use `WhereStoredSecretMatches` + `StoredSecret.Matches`. The login reads the stored session back
+  once and logs an Error naming the repository type when it cannot find it.
+- Values stored in clear that the database matched are accepted as in 11.1 (MariaDB case or trailing
+  spaces), with a Warning; hashed values match exactly; trailing spaces of stored values are ignored.
+  Hosts on MariaDB still test their own flows.
+- `RemoveExpiredTokensAsync(id, issuer, now, ct)` deletes only the API's own issuer's expired rows, never
+  rows with no issuer. External-system session rows now record the issuer.
 - `POST api/Authentication/Logout` (MVC only) deletes the caller's session and answers 204; send
   `{ "refreshToken" }` too. The access token stays valid until it expires (15 minutes by default).
 - A refresh answers 401 `Token-Invalid` when the user is inactive, must reset the password, lacks
@@ -163,7 +185,8 @@ or review.
 - `SecurityManagementOptions` keeps the MFA flag, the current-password flag and date, the throttling
   flags and the authentication scheme in **static** properties, and each `new SecurityManagementOptions()`
   turns MFA off, requires the current password again and turns throttling back on. Calling `InjectSecurityServices` twice in one process (test hosts,
-  two registrations) keeps the last call's settings for everyone.
+  two registrations) keeps the last call's settings for everyone, except the password hashing gate, which
+  the first call of a service collection creates.
 
 ## Before production
 

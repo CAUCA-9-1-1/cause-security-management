@@ -167,8 +167,8 @@ public class ExternalSystemManagementController(
   `CanManageExternalSystemsAsync` first (403 on `false`); a host with no rule beyond its permission
   attribute returns an explicit `true`. Without a permission attribute, every regular user or
   administrator the hook accepts reaches the endpoints. An override that skips `base` skips the hook.
-- The key is 32 random bytes in base64url, returned once, never readable again (stored as `sha256:` +
-  hex once the upgrade date has passed). Only token systems get a key; a certificate system can be listed
+- The key is 32 random bytes in base64url, returned once, never returned again (stored as `sha256:` +
+  hex once `WriteNewStoredSecretFormatsFrom` is reached, in clear before). Only token systems get a key; a certificate system can be listed
   and deactivated. A new key or a deactivation deletes the system's sessions after the save; an access
   token already issued lives until it expires.
 - Names are unique (trimmed, case-insensitive) by a check, not by an index. Actions are logged with the

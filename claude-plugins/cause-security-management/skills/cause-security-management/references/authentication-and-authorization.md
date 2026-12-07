@@ -75,16 +75,30 @@ the external system's certificate subject) and `ssl-client-issuer-dn` (checked a
 
 ## Sessions and stored secrets (11.2)
 
-- **Stored formats.** Refresh tokens, access tokens and external-system API keys are stored as
-  `sha256:` + 64 lower-case hex characters. A clear row is found by its clear value and converted when it
-  is used (once `DelayStoredSecretUpgradeUntil` has passed, if set). A presented value that starts with
-  `sha256:`, or is blank, is refused (`StoredSecret.IsAcceptablePresentedValue`). `TokenReader` compares in
-  constant time. A host's own token table uses `StoredSecret.Hash`, `StoredSecret.Matches` and
-  `WhereStoredSecretMatches`. To seed a key in SQL: PostgreSQL
+- **Stored formats.** 11.2 reads both formats and writes the 11.1 formats (clear rows and keys) until
+  `APIConfig:WriteNewStoredSecretFormatsFrom` is set and reached (see [setup.md](setup.md)). From then,
+  refresh tokens, access tokens and external-system API keys are stored as `sha256:` + 64 lower-case hex
+  characters, and a clear row is found by its clear value and converted when it is used. A presented value
+  that starts with `sha256:`, or is blank, is refused (`StoredSecret.IsAcceptablePresentedValue`).
+  `TokenReader` compares in constant time and stays strict. A host's own token table uses
+  `StoredSecret.Hash`, `StoredSecret.Matches` and `WhereStoredSecretMatches`.
+- **Host repositories.** A custom `IEntityTokenRepository<T>` or `IAuthenticableEntityRepository<T>` that
+  compares refresh tokens with `==` (for example an occupant token repository) stops finding its rows once
+  the new formats are written, and every refresh answers 401: move it to `WhereStoredSecretMatches` +
+  `StoredSecret.Matches` before setting the value. The login reads the stored session back once and logs an
+  Error with the entity id and repository type when it is not found.
+- **Database matches.** The library's repositories accept a clear value that the database matched, as 11.1
+  did (MariaDB collations ignore case and trailing spaces), with a Warning when the exact comparison
+  disagrees; a hashed value must match exactly. `StoredSecret.Matches` ignores trailing spaces of the stored
+  value. The library suite runs on PostgreSQL and MariaDB (latin1); hosts on MariaDB still test their own
+  flows. To seed a key in SQL: PostgreSQL
   `'sha256:' || encode(sha256(convert_to(key, 'UTF8')), 'hex')`, MariaDB `CONCAT('sha256:', SHA2(key, 256))`.
 - **Lifetimes.** Access token 15 minutes by default (60 before 11.2), refresh token 9 hours,
   `RefreshTokenCanExpire = false` still supported. The refresh token does not change during a session.
-  Expired rows of an entity are deleted at its login when `RefreshTokenCanExpire` is `true`.
+  Expired rows of an entity are deleted at its login when `RefreshTokenCanExpire` is `true`, only for the
+  API's own `Issuer` (`RemoveExpiredTokensAsync(id, issuer, now, ct)`); rows of another API on the same
+  database and rows with no issuer are kept. External-system session rows record the issuer since 11.2.
+  Clients must refresh on a 401: with the 15-minute default they refresh four times more often.
 - **Refresh refusals.** `POST api/Authentication/Refresh` answers 401 `Token-Invalid` when the user is
   inactive, must reset the password, lacks `RequiredPermissionForLogin`, or the stored session has a
   temporary role. A `CanRefreshToken` override runs after these checks and only adds refusals.
@@ -97,8 +111,10 @@ the external system's certificate subject) and `ssl-client-issuer-dn` (checked a
   sessions. The permission gate treats an inactive user as having no permission, in the same query; a custom
   permission repository must add the `IsActive` filter. External systems: a new key or a deactivation
   (`BaseExternalSystemManagementController`) deletes their sessions.
-- **External-system keys.** A clear key logs in and is replaced by its hash at that login; a presented key
-  starting with `sha256:` is refused. Generate keys through the management controller (32 random bytes).
+- **External-system keys.** A clear key logs in and, once the new formats are written, is replaced by its
+  hash at that login; if that replacement fails, a Warning is logged and the login continues. A presented key
+  starting with `sha256:` is refused. A seeder that finds its key with `ApiKey == "the-key"` inserts a
+  duplicate once the key is hashed, and two active systems with one key answer 500: look it up by name. Generate keys through the management controller (32 random bytes).
 - **Antiforgery.** `AuthorizeOrAntiforgeryAttribute` is an asynchronous action filter that decides before the
   action runs (development, mobile header, authenticated session, then antiforgery token); a refusal is a 401
   logged at Information. It is not access control.
