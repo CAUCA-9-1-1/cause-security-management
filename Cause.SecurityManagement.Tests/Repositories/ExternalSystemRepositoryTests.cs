@@ -289,7 +289,7 @@ namespace Cause.SecurityManagement.Tests.Repositories
         }
 
         [Test]
-        public async Task KeyDifferingOnlyByCase_GetByApiKey_ShouldReturnNull()
+        public async Task KeyDifferingOnlyByCaseOnACaseSensitiveDatabase_GetByApiKey_ShouldReturnNull()
         {
             context.ExternalSystems.Add(new ExternalSystem { ApiKey = "Some-Api-Key", IsActive = true });
             context.SaveChanges();

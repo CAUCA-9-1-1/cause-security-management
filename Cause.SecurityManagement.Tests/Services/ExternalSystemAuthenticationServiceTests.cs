@@ -43,7 +43,7 @@ namespace Cause.SecurityManagement.Tests.Services
             formatPolicy = Substitute.For<IStoredSecretFormatPolicy>();
             formatPolicy.WritesNewFormats.Returns(false);
             repository.ApiKeyStillMatchesAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
-            configuration = new SecurityConfiguration { RefreshTokenCanExpire = true };
+            configuration = new SecurityConfiguration { RefreshTokenCanExpire = true, Issuer = "test-issuer" };
             service = new ExternalSystemAuthenticationService(repository, reader, generator, formatPolicy, Options.Create(configuration));
         }
 
@@ -252,6 +252,7 @@ namespace Cause.SecurityManagement.Tests.Services
 
             await repository.Received(expectedPurges).RemoveExpiredTokensAsync(
                 someExternalSystem.Id,
+                "test-issuer",
                 Arg.Is<DateTime>(now => now >= before && now <= DateTime.Now),
                 Arg.Any<CancellationToken>());
         }
@@ -263,7 +264,7 @@ namespace Cause.SecurityManagement.Tests.Services
 
             await service.LoginAsync("unknown");
 
-            await repository.DidNotReceive().RemoveExpiredTokensAsync(Arg.Any<Guid>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+            await repository.DidNotReceive().RemoveExpiredTokensAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
         }
 
         [Test]
@@ -315,6 +316,52 @@ namespace Cause.SecurityManagement.Tests.Services
 
             (await act.Should().ThrowAsync<InvalidTokenUserException>())
                 .WithInnerException<DbUpdateConcurrencyException>();
+        }
+
+        [Test]
+        public async Task KeyReplacementFailing_WhenLoggingIn_ShouldLogAWarningWithTheSystemIdAndStillLogIn()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var logger = new TestHosting.CapturingLogger<ExternalSystemAuthenticationService>();
+            var serviceWithLogger = new ExternalSystemAuthenticationService(repository, reader, generator, formatPolicy, Options.Create(configuration), logger);
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            repository.UpdateApiKeyAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(new InvalidOperationException("The database refused the update."));
+
+            var (token, system) = await serviceWithLogger.LoginAsync("known-key");
+
+            token.Should().NotBeNull();
+            system.Should().BeSameAs(someExternalSystem);
+            logger.Warnings.Should().ContainSingle()
+                .Which.Should().Contain(someExternalSystem.Id.ToString()).And.NotContain("known-key");
+        }
+
+        [Test]
+        public async Task KeyReplacementCancelled_WhenLoggingIn_ShouldRethrowTheCancellation()
+        {
+            formatPolicy.WritesNewFormats.Returns(true);
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+            repository.UpdateApiKeyAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(new OperationCanceledException());
+
+            var act = () => service.LoginAsync("known-key");
+
+            await act.Should().ThrowAsync<OperationCanceledException>();
+            await repository.DidNotReceive().AddTokenAsync(Arg.Any<ExternalSystemToken>(), Arg.Any<CancellationToken>());
+        }
+
+        [Test]
+        public async Task SuccessfulLogin_WhenStoringTheSession_ShouldWriteTheConfiguredIssuerOnTheRow()
+        {
+            var someExternalSystem = new ExternalSystem { Name = "asdf", ApiKey = "known-key" };
+            repository.GetByApiKeyAsync("known-key", Arg.Any<CancellationToken>()).Returns(someExternalSystem);
+
+            var (token, _) = await service.LoginAsync("known-key");
+
+            token.ForIssuer.Should().Be("test-issuer");
+            await repository.Received(1).AddTokenAsync(Arg.Is<ExternalSystemToken>(stored => stored.ForIssuer == "test-issuer"), Arg.Any<CancellationToken>());
         }
 
         private sealed class CapturingLogger<T> : ILogger<T>

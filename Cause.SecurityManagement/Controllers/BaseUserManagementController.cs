@@ -1,6 +1,7 @@
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Microsoft.AspNetCore.Authorization;
@@ -53,6 +54,8 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller is authenticated but holds neither the RegularUser nor the UserRecovery role")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "User not found, or current password incorrect")]
     [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many wrong current passwords for this user; retry after the number of seconds given by the Retry-After header")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "The server could not hash a password in time because too many password hashes are running; the attempt is not counted as a wrong current password, but a UserRecovery token was already used. The Retry-After header gives the seconds to wait")]
     [SwaggerOperation(
         Summary = "Changes the password of the calling user",
         Description = "Requires one of the following roles: RegularUser, UserRecovery. The target user is the one identified by the caller's token; the Id in the body is ignored. The new password cannot be blank and must meet the password rules (by default at least 13 characters with a digit, a lower-case letter, an upper-case letter and a special character; a host can relax or disable them). The rules are checked first: a refused password does not use the UserRecovery token and does not count as a wrong current password. The 400 for a password that breaks the rules is a ValidationProblemDetails whose Password errors are the translation keys of every unmet rule. On success the user's refresh tokens are revoked (a RegularUser keeps the session of the presented token) and the user is notified by email when an email sender is registered. A RegularUser must provide the current password unless the host accepts a missing one; a current password that is sent is always checked. After 5 wrong current passwords within 15 minutes for a user, the next check is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts get 429 with a Retry-After header, without the password being checked. A successful change, or 15 minutes without a failure, ends the slowdown. If the user fails again within one hour after a slowdown ended, only one attempt is accepted before the slowdown resumes at the last interval reached. A UserRecovery caller does not provide the current password, but its token is single-use.")]
@@ -68,8 +71,19 @@ public abstract class BaseUserManagementController<TService, TUser>(TService use
         if (unmetRules.Count > 0)
             return this.PasswordRulesNotMet(nameof(UserPassword.Password), unmetRules);
 
+        try
+        {
+            return await ChangePasswordOfCallerAsync(userPassword, HttpContext.RequestAborted);
+        }
+        catch (PasswordHashingBusyException)
+        {
+            return this.PasswordHashingBusy();
+        }
+    }
+
+    private async Task<ActionResult> ChangePasswordOfCallerAsync(UserPassword userPassword, CancellationToken cancellationToken)
+    {
         var userId = HttpContext.RequestServices.GetRequiredService<ICurrentUserService>().GetUserId();
-        var cancellationToken = HttpContext.RequestAborted;
         if (User.IsInRole(SecurityRoles.UserRecovery) && !User.IsInRole(SecurityRoles.User))
         {
             if (!await HttpContext.TryConsumePresentedTemporaryTokenAsync(cancellationToken))

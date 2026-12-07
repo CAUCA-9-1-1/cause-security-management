@@ -10,6 +10,7 @@ using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Tests.TestHosting;
@@ -22,6 +23,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Tests.Controllers;
@@ -151,6 +153,17 @@ public class PasswordSetupEndpointTests
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenSettingPassword_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new PasswordHashingBusyException());
+
+        var response = await SendAsync(SecurityRoles.UserPasswordSetup, TestPasswordRules.CompliantPassword);
+
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.RetryAfter.Delta.Should().Be(TimeSpan.FromSeconds(5));
+    }
 
     private async Task<HttpResponseMessage> SendAsync(string role, string newPassword)
     {

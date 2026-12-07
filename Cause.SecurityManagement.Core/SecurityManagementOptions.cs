@@ -36,7 +36,9 @@ public class SecurityManagementOptions
     /// </summary>
     public static DateTimeOffset? MissingCurrentPasswordAcceptedUntil { get; private set; }
 
-    internal DateTimeOffset? StoredSecretUpgradeDelayedUntil { get; private set; }
+    internal int PasswordHashingConcurrency { get; private set; } = PasswordHashingGate.DefaultConcurrency;
+
+    internal TimeSpan PasswordHashingWaitLimit { get; private set; } = PasswordHashingGate.DefaultWaitLimit;
 
     internal PasswordRuleOptions PasswordRules { get; } = new();
 
@@ -147,16 +149,31 @@ public class SecurityManagementOptions
     }
 
     /// <summary>
-    /// Keeps writing the previous formats of stored passwords, session tokens and API keys until
-    /// <paramref name="until"/>, then writes the current ones, so that a rolling update or a rollback before that time
-    /// leaves no value that the previous version cannot read. Both formats are always read. The time is read from
-    /// <see cref="TimeProvider"/>. Without this call the current formats are written immediately. The date belongs to
-    /// the service provider being configured: another options instance or registration does not change it.
+    /// Sets how many password hashes (PBKDF2) may run at once in the service provider; the default is half the
+    /// processor count, at least one. Extra logins and password changes wait for a free slot, up to the limit set with
+    /// <see cref="SetPasswordHashingWaitLimit"/>. The gate is created by the first <c>InjectSecurityServices</c> call
+    /// of a service collection: a later call does not change it.
     /// </summary>
-    /// <param name="until">The first time at which the current formats are written.</param>
-    public void DelayStoredSecretUpgradeUntil(DateTimeOffset until)
+    /// <param name="concurrency">The number of hashes that may run at once; at least one.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="concurrency"/> is less than one.</exception>
+    public void SetPasswordHashingConcurrency(int concurrency)
     {
-        StoredSecretUpgradeDelayedUntil = until;
+        ArgumentOutOfRangeException.ThrowIfLessThan(concurrency, 1);
+        PasswordHashingConcurrency = concurrency;
+    }
+
+    /// <summary>
+    /// Sets how long a password hash waits for a free slot before it gives up with
+    /// <see cref="PasswordHashingBusyException"/>, which the library's login and password endpoints answer with 503
+    /// and a Retry-After header; the default is 30 seconds. The gate is created by the first
+    /// <c>InjectSecurityServices</c> call of a service collection: a later call does not change it.
+    /// </summary>
+    /// <param name="waitLimit">The longest wait; more than zero.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="waitLimit"/> is zero or negative.</exception>
+    public void SetPasswordHashingWaitLimit(TimeSpan waitLimit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(waitLimit, TimeSpan.Zero);
+        PasswordHashingWaitLimit = waitLimit;
     }
 
     /// <summary>

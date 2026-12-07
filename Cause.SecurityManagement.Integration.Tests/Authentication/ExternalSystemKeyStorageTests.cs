@@ -35,9 +35,9 @@ public class ExternalSystemKeyStorageTests : IntegrationTestBase
         await base.TearDownAsync();
     }
 
-    private void DelayStoredSecretUpgrade()
+    private void WriteNewFormatsOnlyNextWeek()
     {
-        StoredSecretFormatPolicy.DelayUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
+        StoredSecretFormatPolicy.WriteNewFormatsFrom(DateTimeOffset.UtcNow.AddDays(7));
     }
 
     private static ExternalSystem ReadStoredSystem(Guid systemId)
@@ -113,7 +113,7 @@ public class ExternalSystemKeyStorageTests : IntegrationTestBase
     [Test]
     public async Task KeyStoredAsIs_WhenLoggingInBeforeTheUpgradeDate_StaysAsIs()
     {
-        DelayStoredSecretUpgrade();
+        WriteNewFormatsOnlyNextWeek();
         var builder = NewSystem();
         var system = builder.Build();
 
@@ -236,7 +236,7 @@ public class ExternalSystemKeyStorageTests : IntegrationTestBase
     [Test]
     public async Task SessionStoredAsIs_WhenRefreshedBeforeTheUpgradeDate_StaysAsIs()
     {
-        DelayStoredSecretUpgrade();
+        WriteNewFormatsOnlyNextWeek();
         var system = NewSystem().Build();
         var accessToken = Resolve<ITokenGenerator>().GenerateAccessToken(system.Id.ToString(), system.Name, SecurityRoles.ExternalSystem);
         AddTokenStoredAsIs(system.Id, accessToken, "refresh-stored-as-is", DateTime.Now.AddHours(1));
@@ -263,6 +263,35 @@ public class ExternalSystemKeyStorageTests : IntegrationTestBase
         var storedAccessTokens = ReadStoredTokens(system.Id).Select(token => token.AccessToken).ToList();
         storedAccessTokens.Should().NotContain("old-access").And.Contain("live-access").And.HaveCount(2);
         ReadStoredTokens(otherSystem.Id).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ExpiredRowsOfAnotherIssuerOrWithoutIssuer_WhenLoggingIn_AreKeptAndTheNewRowCarriesTheIssuer()
+    {
+        var builder = NewSystem();
+        var system = builder.Build();
+        AddExpiredTokenOfIssuer(system.Id, "other-issuer-access", "another-api");
+        AddExpiredTokenOfIssuer(system.Id, "no-issuer-access", null);
+
+        var (token, _) = await _authService.LoginAsync(builder.ApiKey);
+
+        var storedTokens = ReadStoredTokens(system.Id);
+        storedTokens.Select(stored => stored.AccessToken).Should().Contain(["other-issuer-access", "no-issuer-access"]).And.HaveCount(3);
+        storedTokens.Single(stored => stored.Id == token!.Id).ForIssuer.Should().Be(TestConfiguration.Issuer);
+    }
+
+    private void AddExpiredTokenOfIssuer(Guid systemId, string accessToken, string? issuer)
+    {
+        Context.ExternalSystemTokens.Add(new ExternalSystemToken
+        {
+            IdExternalSystem = systemId,
+            AccessToken = accessToken,
+            RefreshToken = $"refresh-{accessToken}",
+            ForIssuer = issuer!,
+            Role = SecurityRoles.ExternalSystem,
+            ExpiresOn = DateTime.Now.AddDays(-1),
+        });
+        Context.SaveChanges();
     }
 }
 

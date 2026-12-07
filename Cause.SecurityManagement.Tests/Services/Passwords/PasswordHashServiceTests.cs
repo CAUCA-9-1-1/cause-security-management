@@ -23,18 +23,26 @@ public class PasswordHashServiceTests
 
     private IStoredSecretFormatPolicy policy;
     private IOptions<SecurityConfiguration> configuration;
+    private PasswordHashingGate gate;
 
     [SetUp]
     public void SetUp()
     {
+        gate = new PasswordHashingGate(2, TimeSpan.FromMinutes(1));
         policy = Substitute.For<IStoredSecretFormatPolicy>();
         policy.WritesNewFormats.Returns(true);
         configuration = Options.Create(new SecurityConfiguration { PackageName = PackageName });
     }
 
+    [TearDown]
+    public void TearDown()
+    {
+        gate.Dispose();
+    }
+
     private PasswordHashService CreateService(int iterationCount = LowIterationCount)
     {
-        return new PasswordHashService(policy, configuration, iterationCount);
+        return new PasswordHashService(policy, configuration, gate, iterationCount);
     }
 
     private static string LegacyHash(string password)
@@ -137,9 +145,9 @@ public class PasswordHashServiceTests
     {
         stored ??= BuildVersionThreeHash(PasswordHashService.MaximumAcceptedIterationCount + 1);
         var service = CreateService();
-        var permits = Environment.ProcessorCount;
+        var permits = gate.Concurrency;
         for (var index = 0; index < permits; index++)
-            await PasswordHashService.HashingGate.WaitAsync();
+            await gate.WaitAsync();
         try
         {
             using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
@@ -150,7 +158,7 @@ public class PasswordHashServiceTests
         }
         finally
         {
-            PasswordHashService.HashingGate.Release(permits);
+            gate.Release(permits);
         }
     }
 
@@ -220,9 +228,9 @@ public class PasswordHashServiceTests
     public async Task HashAsync_WhenTheGateIsSaturatedAndTheTokenIsCancelled_ShouldThrowOperationCanceledException()
     {
         var service = CreateService();
-        var permits = Environment.ProcessorCount;
+        var permits = gate.Concurrency;
         for (var index = 0; index < permits; index++)
-            await PasswordHashService.HashingGate.WaitAsync();
+            await gate.WaitAsync();
         try
         {
             using var source = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
@@ -233,7 +241,7 @@ public class PasswordHashServiceTests
         }
         finally
         {
-            PasswordHashService.HashingGate.Release(permits);
+            gate.Release(permits);
         }
     }
 
@@ -242,6 +250,76 @@ public class PasswordHashServiceTests
     {
         await CreateService().HashAsync(Password);
 
-        PasswordHashService.HashingGate.CurrentCount.Should().Be(Environment.ProcessorCount);
+        gate.AvailableSlots.Should().Be(gate.Concurrency);
+    }
+
+    [Test]
+    public async Task HashAsync_WhenTheGateStaysSaturatedPastTheWaitLimit_ShouldThrowPasswordHashingBusyException()
+    {
+        using var shortGate = new PasswordHashingGate(1, TimeSpan.FromMilliseconds(50));
+        var service = new PasswordHashService(policy, configuration, shortGate, LowIterationCount);
+        await shortGate.WaitAsync();
+        try
+        {
+            var act = () => service.HashAsync(Password);
+
+            await act.Should().ThrowAsync<PasswordHashingBusyException>();
+        }
+        finally
+        {
+            shortGate.Release();
+        }
+    }
+
+    [Test]
+    public async Task VerifyAsync_WhenTheGateIsFreeAgainWithinTheWaitLimit_ShouldVerify()
+    {
+        using var shortGate = new PasswordHashingGate(1, TimeSpan.FromSeconds(30));
+        var service = new PasswordHashService(policy, configuration, shortGate, LowIterationCount);
+        var stored = await service.HashAsync(Password);
+        await shortGate.WaitAsync();
+        _ = Task.Delay(TimeSpan.FromMilliseconds(50)).ContinueWith(_ => shortGate.Release(), TaskScheduler.Default);
+
+        var result = await service.VerifyAsync(stored, Password);
+
+        result.Should().Be(PasswordVerificationResult.Success);
+    }
+
+    [Test]
+    public void PasswordHashingGate_WhenTheDefaultsAreUsed_ShouldAllowHalfTheProcessorsAndWaitThirtySeconds()
+    {
+        PasswordHashingGate.DefaultConcurrency.Should().Be(Math.Max(1, Environment.ProcessorCount / 2));
+        PasswordHashingGate.DefaultWaitLimit.Should().Be(TimeSpan.FromSeconds(30));
+    }
+
+    [Test]
+    public async Task VerifyAsync_WhenTheLegacyHashIsPaddedWithTrailingSpaces_ShouldSucceed()
+    {
+        policy.WritesNewFormats.Returns(false);
+
+        var result = await CreateService().VerifyAsync(LegacyHash(Password) + "    ", Password);
+
+        result.Should().Be(PasswordVerificationResult.Success);
+    }
+
+    [Test]
+    public async Task VerifyAsync_WhenTheVersionThreeHashIsPaddedWithTrailingSpaces_ShouldSucceed()
+    {
+        var service = CreateService();
+        var stored = await service.HashAsync(Password);
+
+        var result = await service.VerifyAsync(stored + "  ", Password);
+
+        result.Should().Be(PasswordVerificationResult.Success);
+    }
+
+    [Test]
+    public async Task VerifyAsync_WhenTheLegacyHashMatchesAndNewFormatsAreNotWritten_ShouldSucceedWithoutRehash()
+    {
+        policy.WritesNewFormats.Returns(false);
+
+        var result = await CreateService().VerifyAsync(LegacyHash(Password), Password);
+
+        result.Should().Be(PasswordVerificationResult.Success);
     }
 }

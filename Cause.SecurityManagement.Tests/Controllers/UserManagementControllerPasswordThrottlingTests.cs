@@ -8,6 +8,7 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Tests.TestHosting;
@@ -292,6 +293,32 @@ public class UserManagementControllerPasswordThrottlingTests
 
         result.Should().BeOfType<BadRequestObjectResult>();
         await userService.DidNotReceiveWithAnyArgs().ChangeOwnPasswordAsync(default, default, default, default, default);
+    }
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenChangingPassword_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), RightPassword, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new PasswordHashingBusyException());
+
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
+
+        result.Should().BeOfType<StatusCodeResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+    }
+
+    [Test]
+    public async Task SixBusyPasswordChanges_WhenTryingAgain_ShouldNotBeSlowedDown()
+    {
+        userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), WrongPassword, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new PasswordHashingBusyException());
+        await FailCurrentPasswordChecksAsync(someUserId, 6);
+        UseNewRequest(someUserId);
+
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
+
+        result.Should().BeOfType<NoContentResult>();
     }
 
     private void UseNewRequest(Guid userId)

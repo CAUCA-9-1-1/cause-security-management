@@ -15,8 +15,10 @@ public static class StoredSecretQueryableExtensions
     /// <summary>
     /// Keeps the rows whose column holds the hash of <paramref name="presented"/>, or holds it as is when the column
     /// is not in the hashed form. The values reach the query as parameters, never as literals. The database
-    /// comparison can be looser than an ordinal one, so a caller must confirm each returned row with
-    /// <see cref="StoredSecret.Matches"/>.
+    /// comparison can be looser than an ordinal one, for example a MariaDB collation that ignores case and trailing
+    /// spaces. The library's repositories confirm a hashed row with <see cref="StoredSecret.Matches"/>, and accept a
+    /// row stored as is that the database matched, as version 11.1 did, with a warning when the ordinal comparison
+    /// disagrees; a host repository chooses its own rule, and <see cref="StoredSecret.Matches"/> is the strict one.
     /// </summary>
     /// <typeparam name="T">The entity type.</typeparam>
     /// <param name="source">The rows to search.</param>

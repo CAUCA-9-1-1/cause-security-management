@@ -16,8 +16,9 @@ using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Integration.Tests.Authentication;
 
-[TestFixture]
-public partial class SessionTokenStorageTests : IntegrationTestBase
+[TestFixture(DatabaseProvider.PostgreSql)]
+[TestFixture(DatabaseProvider.MariaDb)]
+public partial class SessionTokenStorageTests(DatabaseProvider provider) : IntegrationTestBase(provider)
 {
     private IUserAuthenticator _authenticator = null!;
     private IUserTokenRefresher _tokenRefresher = null!;
@@ -43,14 +44,14 @@ public partial class SessionTokenStorageTests : IntegrationTestBase
         await base.TearDownAsync();
     }
 
-    private void DelayStoredSecretUpgrade()
+    private void WriteNewFormatsOnlyNextWeek()
     {
-        StoredSecretFormatPolicy.DelayUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
+        StoredSecretFormatPolicy.WriteNewFormatsFrom(DateTimeOffset.UtcNow.AddDays(7));
     }
 
-    private static List<UserToken> ReadStoredTokens(Guid userId)
+    private List<UserToken> ReadStoredTokens(Guid userId)
     {
-        using var verificationContext = DatabaseFixture.CreateContext();
+        using var verificationContext = CreateVerificationContext();
         return verificationContext.UserTokens.AsNoTracking().Where(token => token.IdUser == userId).ToList();
     }
 
@@ -127,7 +128,7 @@ public partial class SessionTokenStorageTests : IntegrationTestBase
     [Test]
     public async Task SessionStoredAsIs_WhenRefreshedBeforeTheUpgradeDate_StaysAsIs()
     {
-        DelayStoredSecretUpgrade();
+        WriteNewFormatsOnlyNextWeek();
         var user = NewUser().Build();
         var accessToken = GenerateAccessToken(user);
         AddTokenStoredAsIs(user.Id, accessToken, "refresh-stored-as-is", DateTime.Now.AddHours(1));
@@ -142,7 +143,7 @@ public partial class SessionTokenStorageTests : IntegrationTestBase
     [Test]
     public async Task Login_BeforeTheUpgradeDate_StoresTheTokensAsIs()
     {
-        DelayStoredSecretUpgrade();
+        WriteNewFormatsOnlyNextWeek();
 
         var (user, login) = await LogInNewUserAsync();
 
@@ -261,6 +262,36 @@ public partial class SessionTokenStorageTests : IntegrationTestBase
         ReadStoredTokens(user.Id).Select(token => token.RefreshToken).Should()
             .BeEquivalentTo("valid-refresh", StoredSecret.Hash(login!.RefreshToken));
         ReadStoredTokens(otherUser.Id).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ExpiredSessionsOfAnotherIssuerOrWithoutIssuer_WhenLoggingIn_AreKept()
+    {
+        var builder = NewUser().WithPassword("Session-Pass-1!");
+        var user = builder.Build();
+        AddTokenStoredAsIs(user.Id, "expired-access", "expired-refresh", DateTime.Now.AddHours(-1));
+        AddExpiredTokenOfIssuer(user.Id, "other-issuer-refresh", "another-api");
+        AddExpiredTokenOfIssuer(user.Id, "no-issuer-refresh", null);
+
+        await _authenticator.LoginAsync(user.UserName, builder.PlainPassword);
+
+        ReadStoredTokens(user.Id).Select(token => token.RefreshToken).Should()
+            .Contain(["other-issuer-refresh", "no-issuer-refresh"])
+            .And.NotContain("expired-refresh");
+    }
+
+    private void AddExpiredTokenOfIssuer(Guid userId, string refreshToken, string? issuer)
+    {
+        Context.UserTokens.Add(new UserToken
+        {
+            IdUser = userId,
+            AccessToken = $"access-{refreshToken}",
+            RefreshToken = refreshToken,
+            ForIssuer = issuer!,
+            Role = SecurityRoles.User,
+            ExpiresOn = DateTime.Now.AddHours(-1),
+        });
+        Context.SaveChanges();
     }
 
     [Test]

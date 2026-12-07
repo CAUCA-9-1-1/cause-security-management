@@ -14,8 +14,9 @@ using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Integration.Tests.Authentication;
 
-[TestFixture]
-public class PasswordChangeFlowTests : IntegrationTestBase
+[TestFixture(DatabaseProvider.PostgreSql)]
+[TestFixture(DatabaseProvider.MariaDb)]
+public class PasswordChangeFlowTests(DatabaseProvider provider) : IntegrationTestBase(provider)
 {
     private IUserAuthenticator _authenticator = null!;
     private IUserManagementService<TestUser> _userManagementService = null!;
@@ -36,9 +37,9 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         Context.SaveChanges();
     }
 
-    private static string ReadStoredPassword(Guid userId)
+    private string ReadStoredPassword(Guid userId)
     {
-        using var verificationContext = DatabaseFixture.CreateContext();
+        using var verificationContext = CreateVerificationContext();
         return verificationContext.Users.AsNoTracking().Single(user => user.Id == userId).Password;
     }
 
@@ -234,7 +235,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var consumed = await validator.TryConsumePresentedTokenAsync(CreateRequestWithBearerToken("access-"));
 
         consumed.Should().BeFalse();
-        await using var checkContext = DatabaseFixture.CreateContext();
+        await using var checkContext = CreateVerificationContext();
         checkContext.UserTokens.Count(token => token.IdUser == user.Id).Should().Be(1);
     }
 
@@ -244,7 +245,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var user = NewUser().Build();
         AddToken(user.Id, "temporary", TestConfiguration.Issuer, SecurityRoles.UserPasswordSetup);
         const int contenders = 8;
-        var contexts = Enumerable.Range(0, contenders).Select(_ => DatabaseFixture.CreateContext()).ToList();
+        var contexts = Enumerable.Range(0, contenders).Select(_ => CreateVerificationContext()).ToList();
         try
         {
             var attempts = contexts
@@ -356,7 +357,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
 
         changed.Should().BeFalse();
         (await _authenticator.IsLoggedInAsync(login!.RefreshToken)).Should().BeTrue();
-        await using var refreshedContext = DatabaseFixture.CreateContext();
+        await using var refreshedContext = CreateVerificationContext();
         (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
         _emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }
@@ -371,7 +372,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var changed = await _authenticator.ChangePasswordAsync("Valid-Passw0rd-1");
 
         changed.Should().BeFalse();
-        await using var refreshedContext = DatabaseFixture.CreateContext();
+        await using var refreshedContext = CreateVerificationContext();
         (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
     }
 
@@ -409,7 +410,7 @@ public class PasswordChangeFlowTests : IntegrationTestBase
         var changed = await _userManagementService.ChangePasswordFromRecoveryAsync(user.Id, "  ");
 
         changed.Should().BeFalse();
-        using var refreshedContext = DatabaseFixture.CreateContext();
+        using var refreshedContext = CreateVerificationContext();
         (await PasswordVerifiesAsync(refreshedContext.Users.Find(user.Id)!.Password, builder.PlainPassword)).Should().BeTrue();
         _emailSender.DidNotReceive().SendEmailForModifiedPassword(Arg.Any<string>());
     }

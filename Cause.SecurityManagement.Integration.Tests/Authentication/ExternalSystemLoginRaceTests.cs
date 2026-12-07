@@ -100,7 +100,7 @@ public class ExternalSystemLoginRaceTests : IntegrationTestBase
 
         public Task<ExternalSystemToken> GetCurrentTokenAsync(Guid idExternalSystem, string refreshToken, CancellationToken cancellationToken = default) => inner.GetCurrentTokenAsync(idExternalSystem, refreshToken, cancellationToken);
 
-        public Task RemoveExpiredTokensAsync(Guid idExternalSystem, DateTime now, CancellationToken cancellationToken = default) => inner.RemoveExpiredTokensAsync(idExternalSystem, now, cancellationToken);
+        public Task RemoveExpiredTokensAsync(Guid idExternalSystem, string issuer, DateTime now, CancellationToken cancellationToken = default) => inner.RemoveExpiredTokensAsync(idExternalSystem, issuer, now, cancellationToken);
 
         public Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default) => inner.RemoveAllTokensAsync(idExternalSystem, cancellationToken);
 

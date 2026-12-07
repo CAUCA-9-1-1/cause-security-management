@@ -59,7 +59,7 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     [Test]
     public async Task CreatedTokenSystem_BeforeTheUpgradeDate_StoresTheKeyAsIsAndLogsIn()
     {
-        StoredSecretFormatPolicy.DelayUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
+        StoredSecretFormatPolicy.WriteNewFormatsFrom(DateTimeOffset.UtcNow.AddDays(7));
         var created = (await _management.CreateTokenSystemAsync("Created before the date")).Key!;
 
         var (token, _) = await _authService.LoginAsync(created.ApiKey);

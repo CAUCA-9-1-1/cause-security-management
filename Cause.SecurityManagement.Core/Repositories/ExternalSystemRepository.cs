@@ -7,6 +7,8 @@ using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Repositories
 {
@@ -14,10 +16,12 @@ namespace Cause.SecurityManagement.Core.Repositories
         where TUser : User, new()
     {
         private readonly ISecurityContext<TUser> context;
+        private readonly ILogger logger;
 
-        public ExternalSystemRepository(IScopedDbContextProvider<TUser> contextProvider)
+        public ExternalSystemRepository(IScopedDbContextProvider<TUser> contextProvider, ILogger<ExternalSystemRepository<TUser>> logger = null)
         {
             this.context = contextProvider.GetContext();
+            this.logger = logger ?? NullLogger<ExternalSystemRepository<TUser>>.Instance;
         }
 
         public async Task AddTokenAsync(ExternalSystemToken token, CancellationToken cancellationToken = default)
@@ -39,7 +43,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
             var matchingExternalSystems = candidates
-                .Where(externalSystem => StoredSecret.Matches(externalSystem.ApiKey, apiKey))
+                .Where(externalSystem => DatabaseMatchedStoredSecret.IsConfirmed(logger, externalSystem.Id, (externalSystem.ApiKey, apiKey)))
                 .ToList();
 
             if (matchingExternalSystems.Count > 1)
@@ -80,13 +84,16 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .WhereStoredSecretMatches(externalSystemToken => externalSystemToken.RefreshToken, refreshToken)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return candidates.FirstOrDefault(externalSystemToken => StoredSecret.Matches(externalSystemToken.RefreshToken, refreshToken));
+            return candidates.FirstOrDefault(externalSystemToken => DatabaseMatchedStoredSecret.IsConfirmed(logger, idExternalSystem, (externalSystemToken.RefreshToken, refreshToken)));
         }
 
-        public async Task RemoveExpiredTokensAsync(Guid idExternalSystem, DateTime now, CancellationToken cancellationToken = default)
+        public async Task RemoveExpiredTokensAsync(Guid idExternalSystem, string issuer, DateTime now, CancellationToken cancellationToken = default)
         {
+            if (string.IsNullOrEmpty(issuer))
+                return;
+
             await context.ExternalSystemTokens
-                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem && externalSystemToken.ExpiresOn < now)
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem && externalSystemToken.ForIssuer == issuer && externalSystemToken.ExpiresOn < now)
                 .ExecuteDeleteAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -96,10 +103,11 @@ namespace Cause.SecurityManagement.Core.Repositories
             var storedApiKeys = await context.ExternalSystems.AsNoTracking()
                 .Where(externalSystem => externalSystem.Id == idExternalSystem && externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .WhereStoredSecretMatches(externalSystem => externalSystem.ApiKey, presentedApiKey)
                 .Select(externalSystem => externalSystem.ApiKey)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return storedApiKeys.Exists(storedApiKey => StoredSecret.Matches(storedApiKey, presentedApiKey));
+            return storedApiKeys.Exists(storedApiKey => DatabaseMatchedStoredSecret.IsConfirmed(logger, idExternalSystem, (storedApiKey, presentedApiKey)));
         }
 
         public async Task RemoveTokenAsync(Guid idExternalSystemToken, CancellationToken cancellationToken = default)

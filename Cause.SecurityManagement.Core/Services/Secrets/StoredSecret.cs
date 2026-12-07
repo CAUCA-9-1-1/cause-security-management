@@ -53,7 +53,9 @@ public static class StoredSecret
     /// <summary>
     /// Compares a stored value with a value received from a client, in constant time.
     /// </summary>
-    /// <param name="stored">The stored value, hashed or as is.</param>
+    /// <param name="stored">
+    /// The stored value, hashed or as is. Trailing spaces, such as the padding of a fixed-length column, are ignored.
+    /// </param>
     /// <param name="presented">The value received from the client.</param>
     /// <returns>
     /// <c>true</c> when the stored value is the hash of the presented value, or, when the stored value is not
@@ -61,11 +63,12 @@ public static class StoredSecret
     /// </returns>
     public static bool Matches(string stored, string presented)
     {
-        if (string.IsNullOrEmpty(stored) || !IsAcceptablePresentedValue(presented))
+        var trimmedStored = stored?.TrimEnd();
+        if (string.IsNullOrEmpty(trimmedStored) || !IsAcceptablePresentedValue(presented))
             return false;
 
-        var expected = IsHashed(stored) ? Hash(presented) : presented;
-        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(stored), Encoding.UTF8.GetBytes(expected));
+        var expected = IsHashed(trimmedStored) ? Hash(presented) : presented;
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(trimmedStored), Encoding.UTF8.GetBytes(expected));
     }
 
     private static bool StartsWithPrefix(string value)

@@ -8,6 +8,7 @@ using Cause.SecurityManagement.Controllers.Management;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Models;
@@ -79,6 +80,7 @@ public class ExternalSystemManagementEndToEndTests
                     .AddScheme<AuthenticationSchemeOptions, HeaderAuthenticationHandler>(TestScheme, _ => { });
                 services.AddAuthorizationForRegularUser();
                 services.AddPermissionBasedAuthorization();
+                services.Configure<SecurityConfiguration>(options => options.WriteNewStoredSecretFormatsFrom = DateTimeOffset.UnixEpoch);
                 services.InjectSecurityServices<TestUser>();
             });
             webBuilder.Configure(app =>

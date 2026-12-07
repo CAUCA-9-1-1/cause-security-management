@@ -123,6 +123,7 @@ public class SessionLatencyMeasurements
                     options.Issuer = Configuration.Issuer;
                     options.SecretKey = Configuration.SecretKey;
                     options.RefreshTokenCanExpire = Configuration.RefreshTokenCanExpire;
+                    options.WriteNewStoredSecretFormatsFrom = DateTimeOffset.UnixEpoch;
                 });
                 services.AddTokenAuthentication(Configuration);
                 services.AddAuthorizationForRegularUser();

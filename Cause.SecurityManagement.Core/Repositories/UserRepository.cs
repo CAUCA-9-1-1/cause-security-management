@@ -8,6 +8,8 @@ using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Repositories
 {
@@ -15,15 +17,17 @@ namespace Cause.SecurityManagement.Core.Repositories
         where TUser : User, new()
     {
         private readonly ISecurityContext<TUser> context;
+        private readonly ILogger logger;
 
-        public UserRepository(IScopedDbContextProvider<TUser> contextProvider)
+        public UserRepository(IScopedDbContextProvider<TUser> contextProvider, ILogger<UserRepository<TUser>> logger = null)
+            : this(contextProvider.GetContext(), logger)
         {
-            context = contextProvider.GetContext();
         }
 
-        public UserRepository(ISecurityContext<TUser> context)
+        public UserRepository(ISecurityContext<TUser> context, ILogger<UserRepository<TUser>> logger = null)
         {
             this.context = context;
+            this.logger = logger ?? NullLogger<UserRepository<TUser>>.Instance;
         }
 
         public IQueryable<TUser> GetActiveUsers()
@@ -67,7 +71,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .WhereStoredSecretMatches(userToken => userToken.RefreshToken, refreshToken)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return candidates.FirstOrDefault(userToken => StoredSecret.Matches(userToken.RefreshToken, refreshToken));
+            return candidates.FirstOrDefault(userToken => DatabaseMatchedStoredSecret.IsConfirmed(logger, idUser, (userToken.RefreshToken, refreshToken)));
         }
 
         public async Task<bool> HasTokenAsync(Guid entityId, string refreshToken, CancellationToken cancellationToken = default)
@@ -78,7 +82,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .Select(userToken => userToken.RefreshToken)
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return storedRefreshTokens.Exists(storedRefreshToken => StoredSecret.Matches(storedRefreshToken, refreshToken));
+            return storedRefreshTokens.Exists(storedRefreshToken => DatabaseMatchedStoredSecret.IsConfirmed(logger, entityId, (storedRefreshToken, refreshToken)));
         }
 
         public async Task<TUser> GetEntityByUsernameAsync(string userName, CancellationToken cancellationToken = default)
@@ -153,7 +157,7 @@ namespace Cause.SecurityManagement.Core.Repositories
 
         public async Task RemoveAllTokensExceptAsync(Guid userId, string keptAccessToken, CancellationToken cancellationToken = default)
         {
-            var keptTokenIds = await GetIdsOfTokensMatchingAccessTokenAsync(context.UserTokens.Where(userToken => userToken.IdUser == userId), keptAccessToken, cancellationToken).ConfigureAwait(false);
+            var keptTokenIds = await GetIdsOfTokensMatchingAccessTokenAsync(userId, context.UserTokens.Where(userToken => userToken.IdUser == userId), keptAccessToken, cancellationToken).ConfigureAwait(false);
             await context.UserTokens
                 .Where(userToken => userToken.IdUser == userId && !keptTokenIds.Contains(userToken.Id))
                 .ExecuteDeleteAsync(cancellationToken)
@@ -164,7 +168,7 @@ namespace Cause.SecurityManagement.Core.Repositories
         {
             string[] consumableRoles = [SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery];
             var consumableTokens = context.UserTokens.Where(userToken => userToken.IdUser == userId && consumableRoles.Contains(userToken.Role));
-            var matchingTokenIds = await GetIdsOfTokensMatchingAccessTokenAsync(consumableTokens, accessToken, cancellationToken).ConfigureAwait(false);
+            var matchingTokenIds = await GetIdsOfTokensMatchingAccessTokenAsync(userId, consumableTokens, accessToken, cancellationToken).ConfigureAwait(false);
             if (matchingTokenIds.Count == 0)
                 return false;
 
@@ -175,10 +179,13 @@ namespace Cause.SecurityManagement.Core.Repositories
             return deletedRows == 1;
         }
 
-        public async Task RemoveExpiredTokensAsync(Guid entityId, DateTime now, CancellationToken cancellationToken = default)
+        public async Task RemoveExpiredTokensAsync(Guid entityId, string issuer, DateTime now, CancellationToken cancellationToken = default)
         {
+            if (string.IsNullOrEmpty(issuer))
+                return;
+
             await context.UserTokens
-                .Where(userToken => userToken.IdUser == entityId && userToken.ExpiresOn < now)
+                .Where(userToken => userToken.IdUser == entityId && userToken.ForIssuer == issuer && userToken.ExpiresOn < now)
                 .ExecuteDeleteAsync(cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -192,7 +199,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
             var sessionTokenIds = candidates
-                .Where(candidate => StoredSecret.Matches(candidate.AccessToken, presentedAccessToken) || StoredSecret.Matches(candidate.RefreshToken, presentedRefreshToken))
+                .Where(candidate => DatabaseMatchedStoredSecret.IsConfirmed(logger, entityId, (candidate.AccessToken, presentedAccessToken), (candidate.RefreshToken, presentedRefreshToken)))
                 .Select(candidate => candidate.Id)
                 .ToList();
             if (sessionTokenIds.Count == 0)
@@ -204,7 +211,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ConfigureAwait(false);
         }
 
-        private static async Task<List<Guid>> GetIdsOfTokensMatchingAccessTokenAsync(IQueryable<UserToken> tokens, string presentedAccessToken, CancellationToken cancellationToken)
+        private async Task<List<Guid>> GetIdsOfTokensMatchingAccessTokenAsync(Guid userId, IQueryable<UserToken> tokens, string presentedAccessToken, CancellationToken cancellationToken)
         {
             var candidates = await tokens.AsNoTracking()
                 .WhereStoredSecretMatches(userToken => userToken.AccessToken, presentedAccessToken)
@@ -212,7 +219,7 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
             return candidates
-                .Where(candidate => StoredSecret.Matches(candidate.AccessToken, presentedAccessToken))
+                .Where(candidate => DatabaseMatchedStoredSecret.IsConfirmed(logger, userId, (candidate.AccessToken, presentedAccessToken)))
                 .Select(candidate => candidate.Id)
                 .ToList();
         }

@@ -21,7 +21,7 @@ namespace Cause.SecurityManagement.Core.Services
     /// <param name="generator">Generates the access and refresh tokens.</param>
     /// <param name="storedSecretFormatPolicy">Tells whether API keys and session tokens are stored hashed.</param>
     /// <param name="configuration">The security configuration.</param>
-    /// <param name="logger">Logs duplicate API keys; optional.</param>
+    /// <param name="logger">Logs duplicate API keys and a key that could not be replaced by its hash; optional.</param>
     public class ExternalSystemAuthenticationService(
         IExternalSystemRepository repository,
         ITokenReader tokenReader,
@@ -69,8 +69,10 @@ namespace Cause.SecurityManagement.Core.Services
         /// <summary>
         /// Logs in the system whose API key is <paramref name="secretApiKey"/> and stores its new session. The row
         /// holds the hash of each token once <see cref="IStoredSecretFormatPolicy.WritesNewFormats"/> is <c>true</c>,
-        /// and a key stored as is is replaced by its hash with a conditional update just before the session row is saved. When refresh tokens can expire, the
-        /// system's expired rows are deleted first. Once the session row is saved, the system is read again; when its
+        /// and a key stored as is is replaced by its hash with a conditional update just before the session row is
+        /// saved; when that replacement fails, a warning is logged and the login continues with the key as is. The row
+        /// carries the configured issuer. When refresh tokens can expire, the system's expired rows of that issuer are
+        /// deleted first. Once the session row is saved, the system is read again; when its
         /// key changed or it was deactivated in the meantime, the new row is deleted and the login fails like an
         /// unknown key.
         /// </summary>
@@ -124,15 +126,22 @@ namespace Cause.SecurityManagement.Core.Services
         {
             if (configuration.Value.RefreshTokenCanExpire)
             {
-                await repository.RemoveExpiredTokensAsync(externalSystemId, DateTime.Now, cancellationToken);
+                await repository.RemoveExpiredTokensAsync(externalSystemId, configuration.Value.Issuer, DateTime.Now, cancellationToken);
             }
         }
 
         private async Task ReplaceApiKeyStoredAsIsByItsHashAsync(ExternalSystem externalSystem, string presentedApiKey, CancellationToken cancellationToken)
         {
-            if (storedSecretFormatPolicy.WritesNewFormats && !StoredSecret.IsHashed(externalSystem.ApiKey))
+            if (!storedSecretFormatPolicy.WritesNewFormats || StoredSecret.IsHashed(externalSystem.ApiKey))
+                return;
+
+            try
             {
                 await repository.UpdateApiKeyAsync(externalSystem.Id, externalSystem.ApiKey, StoredSecret.Hash(presentedApiKey), cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "The stored API key of external system {ExternalSystemId} could not be replaced by its hash; the login continues.", externalSystem.Id);
             }
         }
 
@@ -161,6 +170,7 @@ namespace Cause.SecurityManagement.Core.Services
                 AccessToken = accessToken,
                 RefreshToken = refreshToken,
                 ExpiresOn = DateTime.Now.AddMinutes(generator.GetRefreshTokenLifeTimeInMinute()),
+                ForIssuer = configuration.Value.Issuer,
                 IdExternalSystem = externalSystemFound.Id,
             };
         }

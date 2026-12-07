@@ -29,13 +29,19 @@ public class DatabaseFixture
     }
 
     [OneTimeTearDown]
-    public async Task TearDownAsync() => await container.DisposeAsync();
-
-    public static TestSecurityContext CreateContext()
+    public async Task TearDownAsync()
     {
-        var options = new DbContextOptionsBuilder<TestSecurityContext>()
-            .UseNpgsql(GetConnectionStringWithLocalTimezone())
-            .Options;
+        await container.DisposeAsync();
+        await MariaDbDatabase.StopAsync();
+    }
+
+    public static TestSecurityContext CreateContext(DatabaseProvider provider = DatabaseProvider.PostgreSql)
+    {
+        var options = provider == DatabaseProvider.MariaDb
+            ? MariaDbDatabase.CreateOptions()
+            : new DbContextOptionsBuilder<TestSecurityContext>()
+                .UseNpgsql(GetConnectionStringWithLocalTimezone())
+                .Options;
         return new TestSecurityContext(options);
     }
 

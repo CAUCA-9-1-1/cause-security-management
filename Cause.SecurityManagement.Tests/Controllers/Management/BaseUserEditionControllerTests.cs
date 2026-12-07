@@ -324,6 +324,20 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             result.Should().BeOfType<NoContentResult>();
         }
 
+        [Test]
+        public async Task WhenThePasswordHashIsBusy_SaveAsync_ShouldAnswerServiceUnavailableWithRetryAfter()
+        {
+            controller.CanEdit = true;
+            controller.WriteFailure = new PasswordHashingBusyException();
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = TestPasswordRules.CompliantPassword } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<StatusCodeResult>()
+                .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+            controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+        }
+
         private void UseRules(IPasswordRuleValidator rules)
         {
             controller.ControllerContext.HttpContext.RequestServices = new ServiceCollection().AddSingleton(rules).BuildServiceProvider();
@@ -343,6 +357,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             public Guid GeneratedId { get; set; } = Guid.NewGuid();
             public bool ReadForEditionCalled { get; private set; }
             public bool WriteForEditionCalled { get; private set; }
+            public Exception WriteFailure { get; set; }
 
             protected override Task<bool> CanEditUserAsync(Guid userId, CancellationToken cancellationToken)
             {
@@ -362,6 +377,8 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             protected override Task<UserSaveResult> WriteForEditionAsync(UserForEdition user, CancellationToken cancellationToken)
             {
                 WriteForEditionCalled = true;
+                if (WriteFailure != null)
+                    return Task.FromException<UserSaveResult>(WriteFailure);
                 return Task.FromResult(Outcome switch
                 {
                     UserSaveOutcome.Done => UserSaveResult.Done(GeneratedId),

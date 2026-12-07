@@ -100,7 +100,7 @@ public class PasswordUpgradeTests : IntegrationTestBase
     [Test]
     public async Task LegacyPassword_WhenTheUpgradeDateIsInTheFuture_IsStillAcceptedAndNotRewritten()
     {
-        StoredSecretFormatPolicy.DelayUpgradeUntil(DateTimeOffset.UtcNow.AddDays(7));
+        StoredSecretFormatPolicy.WriteNewFormatsFrom(DateTimeOffset.UtcNow.AddDays(7));
         var builder = NewUser().WithPassword("Legacy-Pass-1!");
         var user = builder.Build();
         var legacyValue = user.Password;

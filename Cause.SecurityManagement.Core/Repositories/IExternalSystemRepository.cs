@@ -31,12 +31,15 @@ namespace Cause.SecurityManagement.Core.Repositories
         Task AddTokenAsync(ExternalSystemToken token, CancellationToken cancellationToken = default);
 
         /// <summary>
-        /// Deletes the session rows of a system that expired before <paramref name="now"/>.
+        /// Deletes the session rows of a system written for <paramref name="issuer"/> that expired before
+        /// <paramref name="now"/>. Rows of another issuer and rows with no issuer are kept; a blank issuer deletes
+        /// nothing.
         /// </summary>
         /// <param name="idExternalSystem">The system.</param>
-        /// <param name="now">The current time.</param>
+        /// <param name="issuer">The issuer of the rows to delete, compared with <see cref="BaseToken.ForIssuer"/>.</param>
+        /// <param name="now">The current time, on the clock used to compute <see cref="BaseToken.ExpiresOn"/>.</param>
         /// <param name="cancellationToken">Cancels the operation.</param>
-        Task RemoveExpiredTokensAsync(Guid idExternalSystem, DateTime now, CancellationToken cancellationToken = default);
+        Task RemoveExpiredTokensAsync(Guid idExternalSystem, string issuer, DateTime now, CancellationToken cancellationToken = default);
 
         /// <summary>
         /// Deletes every session row of a system.

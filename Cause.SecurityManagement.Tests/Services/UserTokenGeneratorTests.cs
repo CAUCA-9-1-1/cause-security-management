@@ -228,14 +228,14 @@ public class UserTokenGeneratorStorageTests : BaseUserTokenGeneratorTest
     }
 
     [Test]
-    public async Task RefreshTokensCanExpire_WhenGeneratingToken_RemovesTheExpiredTokensOfTheUser()
+    public async Task RefreshTokensCanExpire_WhenGeneratingToken_RemovesTheExpiredTokensOfTheUserForTheConfiguredIssuer()
     {
         Configuration.RefreshTokenCanExpire = true;
         var before = DateTime.Now;
 
         await Generator.GenerateUserTokenAsync(SomeUser, SecurityRoles.User);
 
-        await Repository.Received(1).RemoveExpiredTokensAsync(SomeUser.Id, Arg.Is<DateTime>(now => now >= before && now <= DateTime.Now), Arg.Any<CancellationToken>());
+        await Repository.Received(1).RemoveExpiredTokensAsync(SomeUser.Id, Configuration.Issuer, Arg.Is<DateTime>(now => now >= before && now <= DateTime.Now), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -245,6 +245,6 @@ public class UserTokenGeneratorStorageTests : BaseUserTokenGeneratorTest
 
         await Generator.GenerateUserTokenAsync(SomeUser, SecurityRoles.User);
 
-        await Repository.DidNotReceive().RemoveExpiredTokensAsync(Arg.Any<Guid>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
+        await Repository.DidNotReceive().RemoveExpiredTokensAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<CancellationToken>());
     }
 }

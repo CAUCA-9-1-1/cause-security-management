@@ -9,6 +9,7 @@ using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Cause.SecurityManagement.Tests.TestHosting;
@@ -506,6 +507,32 @@ public class AuthenticationControllerThrottlingTests
         var result = await controller.RecoverAccountAsync(new AccountRecoveryRequest { Email = Guid.NewGuid() + "@example.test" });
 
         result.Should().BeOfType<NoContentResult>();
+    }
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenLoggingOn_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new PasswordHashingBusyException());
+
+        var result = await controller.Logon(null, someLogin);
+
+        result.Result.Should().BeOfType<StatusCodeResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+    }
+
+    [Test]
+    public async Task SixBusyLogons_WhenLoggingOnAgain_ShouldNotBeSlowedDown()
+    {
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new PasswordHashingBusyException());
+        await FailLogonsAsync(6);
+        userAuthenticator.LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((LoginResult)null);
+        UseNewRequest();
+
+        var result = await controller.Logon(null, someLogin);
+
+        result.Result.Should().BeOfType<UnauthorizedResult>();
+        await userAuthenticator.Received(7).LoginAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     private void UseNewRequest(IPAddress clientAddress = null, Guid? userId = null)

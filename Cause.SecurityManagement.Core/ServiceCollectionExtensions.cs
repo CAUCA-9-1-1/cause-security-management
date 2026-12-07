@@ -3,6 +3,7 @@ using Cause.SecurityManagement.Core.Authentication.Certificate;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Models;
+using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Models.DataTransferObjects.Management;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
@@ -15,6 +16,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using System;
 
@@ -44,10 +46,16 @@ public static class ServiceCollectionExtensions
 
     private static IServiceCollection AddCredentialPrimitives(this IServiceCollection services, SecurityManagementOptions managementOptions)
     {
+        services.AddOptions();
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton(Options.Create(managementOptions.PasswordRules));
-        services.TryAddSingleton<IStoredSecretFormatPolicy>(provider => new StoredSecretFormatPolicy(provider.GetRequiredService<TimeProvider>(), managementOptions.StoredSecretUpgradeDelayedUntil));
-        services.TryAddSingleton<IPasswordHashService, PasswordHashService>();
+        services.TryAddSingleton<IStoredSecretFormatPolicy, StoredSecretFormatPolicy>();
+        services.TryAddSingleton(_ => new PasswordHashingGate(managementOptions.PasswordHashingConcurrency, managementOptions.PasswordHashingWaitLimit));
+        services.TryAddSingleton<IPasswordHashService>(provider => new PasswordHashService(
+            provider.GetRequiredService<IStoredSecretFormatPolicy>(),
+            provider.GetRequiredService<IOptions<SecurityConfiguration>>(),
+            provider.GetRequiredService<PasswordHashingGate>(),
+            PasswordHashService.DefaultIterationCount));
         services.TryAddSingleton<IPasswordRuleValidator, PasswordRuleValidator>();
         return services;
     }
@@ -72,7 +80,9 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<IValidator<ExternalSystemCreationDto>, ExternalSystemCreationDtoValidator>();
         services.AddScoped<IAdministratorUserGenerator, AdministratorUserGenerator<TUser>>();
         services.AddScoped<IUserPermissionRepository, UserPermissionRepository<TUser>>();
-        services.AddScoped<IUserRepository<TUser>>(provider => new UserRepository<TUser>(provider.GetRequiredService<IScopedDbContextProvider<TUser>>()));
+        services.AddScoped<IUserRepository<TUser>>(provider => new UserRepository<TUser>(
+            provider.GetRequiredService<IScopedDbContextProvider<TUser>>(),
+            provider.GetService<ILogger<UserRepository<TUser>>>()));
         services.AddScoped<IGroupRepository, GroupRepository<TUser>>();
         services.AddScoped<IUserGroupRepository, UserGroupRepository<TUser>>();
         services.AddScoped<IGroupPermissionRepository, GroupPermissionRepository<TUser>>();

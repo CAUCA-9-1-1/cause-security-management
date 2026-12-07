@@ -109,6 +109,8 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller may not edit this user, or may not grant one of the requested groups")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "The identifier names a user that does not exist")]
     [SwaggerResponse(StatusCodes.Status500InternalServerError, "The save failed; detail carries a translation key")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "The server could not hash the new password in time because too many password hashes are running; the save stopped at the password hash, and the Retry-After header gives the seconds to wait")]
     [SwaggerOperation(
         Summary = "Creates or updates a user",
         Description = "An empty identifier creates, a populated one updates; a create returns 200 with the new identifier, an update returns 204. The body is validated by the injected IValidator<TUserForEdition> before anything else runs; failures are RFC 7807 with the validator's own failure messages, which are plain FluentValidation text unless the host configures translation-key messages on its rules. A non-blank Login.Password must also meet the password rules (by default at least 13 characters with a digit, a lower-case letter, an upper-case letter and a special character; a host can relax or disable them), and is reported under Login.Password with the translation key of every unmet rule; an empty password on update is not checked. Requires an authenticated caller allowed to edit the requested user and allowed to grant every requested group, checked on both creation and update.")]
@@ -147,7 +149,15 @@ public abstract class BaseUserEditionController<TUser, TUserForEdition>(
         }
 
         var isCreating = user.Id == Guid.Empty;
-        var result = await WriteForEditionAsync(user, cancellationToken);
+        UserSaveResult result;
+        try
+        {
+            result = await WriteForEditionAsync(user, cancellationToken);
+        }
+        catch (PasswordHashingBusyException)
+        {
+            return this.PasswordHashingBusy();
+        }
 
         return result.Outcome switch
         {

@@ -68,6 +68,18 @@ public class RefreshFailureLoggingTests
         logger.CapturedText.Should().Contain(SomeUserId);
     }
 
+    [Test]
+    public async Task CancelledRequest_WhenRefreshingThroughController_ShouldRethrowAndLogNothing()
+    {
+        var logger = new CapturingLogger<AuthenticationController>();
+        var controller = CreateUserController(logger, new OperationCanceledException());
+
+        var act = () => controller.GetNewAccessTokenAsync(tokens);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger.CapturedText.Should().BeEmpty();
+    }
+
     [TestCaseSource(nameof(ExternalSystemRefreshFailures))]
     public async Task ExternalSystemRefreshFailure_WhenRefreshingThroughController_ShouldNotLogAnyTokenValue(Exception failure)
     {

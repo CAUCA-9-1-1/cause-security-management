@@ -93,4 +93,18 @@ public class StoredSecretTests
     {
         Enumerable.Repeat(Secret, 2).Select(StoredSecret.Hash).Distinct().Should().HaveCount(1);
     }
+
+    [TestCase(" ")]
+    [TestCase("    ")]
+    public void Matches_WhenTheStoredValueIsPaddedWithTrailingSpaces_ShouldIgnoreThePadding(string padding)
+    {
+        StoredSecret.Matches(Secret + padding, Secret).Should().BeTrue();
+        StoredSecret.Matches(StoredSecret.Hash(Secret) + padding, Secret).Should().BeTrue();
+    }
+
+    [Test]
+    public void Matches_WhenTheStoredValueIsOnlySpaces_ShouldBeFalse()
+    {
+        StoredSecret.Matches("   ", Secret).Should().BeFalse();
+    }
 }

@@ -9,6 +9,7 @@ using Cause.SecurityManagement.Core.Services.Passwords;
 using Microsoft.Extensions.Options;
 using Cause.SecurityManagement.Wolverine.Features.Authentication;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Wolverine.Tests.Features.Authentication;
@@ -138,6 +139,18 @@ public class SetPasswordEndpointTests
         result.Should().BeAssignableTo<IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenChangingPassword_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new PasswordHashingBusyException());
+
+        var result = await SetPasswordEndpoint.HandleAsync(new PasswordChangeRequest { NewPassword = "Valid-Passw0rd-1" }, authenticator, ruleValidator, httpContext, CancellationToken.None);
+
+        result.Should().BeAssignableTo<IStatusCodeHttpResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        httpContext.Response.Headers.RetryAfter.ToString().Should().Be("5");
     }
 
     [Test]

@@ -11,6 +11,7 @@ using Cause.SecurityManagement.Models.ValidationCode;
 using Microsoft.IdentityModel.Tokens;
 using Swashbuckle.AspNetCore.Annotations;
 using Cause.SecurityManagement.Core;
+using Cause.SecurityManagement.Core.Services.Passwords;
 
 namespace Cause.SecurityManagement.Controllers;
 
@@ -29,6 +30,8 @@ public abstract class BaseAuthenticationController(
     [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized")]
     [SwaggerResponse(StatusCodes.Status429TooManyRequests, "Too many login attempts for this user name; retry after the number of seconds given by the Retry-After header")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "The server could not check the password in time because too many password checks are running; retry after the number of seconds given by the Retry-After header")]
     [SwaggerOperation(
         Summary = "Authenticates a user and returns a login result with tokens",
         Description = "After 5 failed logins within 15 minutes for a user name, the next attempt for that user name is accepted after 30 seconds, and each further failure doubles the wait (1, 2, 4 minutes) up to 5 minutes; other attempts get 429 with a Retry-After header giving the seconds until the next accepted attempt. A successful login, or 15 minutes without a failure, ends the slowdown. If the user name fails again within one hour after a slowdown ended, only one attempt is accepted before the slowdown resumes at the last interval reached. User names are compared on their letters and digits only, without case or accents. When the host enables the lock by client address, 5 failed logins within 15 minutes for the same user name and client address also refuse that pair for 15 minutes.")]
@@ -60,6 +63,11 @@ public abstract class BaseAuthenticationController(
         try
         {
             result = await authenticator.LoginAsync(login.UserName, login.Password, HttpContext.RequestAborted);
+        }
+        catch (PasswordHashingBusyException)
+        {
+            throttle.ReleaseLogonAttempt(login.UserName, clientAddress, decision);
+            return this.PasswordHashingBusy();
         }
         catch
         {
@@ -237,6 +245,8 @@ public abstract class BaseAuthenticationController(
     [SwaggerResponse(StatusCodes.Status400BadRequest, "The new password is missing or blank, or it does not meet the password rules; in that case the errors list the translation key of every unmet rule", typeof(ValidationProblemDetails))]
     [SwaggerResponse(StatusCodes.Status401Unauthorized, "Unauthorized, the token was already used or revoked, or the user of the token is unknown or inactive")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "The caller does not hold the UserPasswordSetup or UserRecovery role")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [SwaggerResponse(StatusCodes.Status503ServiceUnavailable, "The server could not hash the new password in time because too many password hashes are running; the token was already used, so the user must restart the password setup or recovery. The Retry-After header gives the seconds to wait")]
     public async Task<ActionResult> UpdatePassword([FromBody] PasswordChangeRequest request, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(request?.NewPassword))
@@ -249,7 +259,14 @@ public abstract class BaseAuthenticationController(
         if (!await HttpContext.TryConsumePresentedTemporaryTokenAsync(cancellationToken).ConfigureAwait(false))
             return Unauthorized();
 
-        return await authenticator.ChangePasswordAsync(request.NewPassword, cancellationToken).ConfigureAwait(false) ? NoContent() : Unauthorized();
+        try
+        {
+            return await authenticator.ChangePasswordAsync(request.NewPassword, cancellationToken).ConfigureAwait(false) ? NoContent() : Unauthorized();
+        }
+        catch (PasswordHashingBusyException)
+        {
+            return this.PasswordHashingBusy();
+        }
     }
 
     [HttpPost, Route("Logout"), AuthorizeByRoles(SecurityRoles.User, SecurityRoles.UserLoginWithMultiFactor, SecurityRoles.UserPasswordSetup, SecurityRoles.UserRecovery)]

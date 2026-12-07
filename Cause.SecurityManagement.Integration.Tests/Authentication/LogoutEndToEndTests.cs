@@ -26,10 +26,11 @@ using NUnit.Framework;
 namespace Cause.SecurityManagement.Integration.Tests.Authentication;
 
 /// <summary>
-/// Drives <c>POST api/Authentication/Logout</c> through real MVC, JwtBearer authentication and PostgreSQL.
+/// Drives <c>POST api/Authentication/Logout</c> through real MVC, JwtBearer authentication and PostgreSQL or MariaDB.
 /// </summary>
-[TestFixture]
-public class LogoutEndToEndTests
+[TestFixture(DatabaseProvider.PostgreSql)]
+[TestFixture(DatabaseProvider.MariaDb)]
+public class LogoutEndToEndTests(DatabaseProvider databaseProvider)
 {
     private const string UserPassword = "Logout-Pass-1!";
 
@@ -59,7 +60,7 @@ public class LogoutEndToEndTests
         host.Dispose();
     }
 
-    private static async Task<IHost> CreateHostAsync()
+    private async Task<IHost> CreateHostAsync()
     {
         var builder = new HostBuilder().ConfigureWebHost(webBuilder =>
         {
@@ -67,7 +68,7 @@ public class LogoutEndToEndTests
             webBuilder.ConfigureServices(services =>
             {
                 services.AddRouting();
-                services.AddScoped(_ => DatabaseFixture.CreateContext());
+                services.AddScoped(_ => DatabaseFixture.CreateContext(databaseProvider));
                 services.AddScoped<ISecurityContext<TestUser>>(provider => provider.GetRequiredService<TestSecurityContext>());
                 services.Configure<SecurityConfiguration>(options =>
                 {
@@ -75,6 +76,7 @@ public class LogoutEndToEndTests
                     options.Issuer = Configuration.Issuer;
                     options.SecretKey = Configuration.SecretKey;
                     options.RefreshTokenCanExpire = Configuration.RefreshTokenCanExpire;
+                    options.WriteNewStoredSecretFormatsFrom = DateTimeOffset.UnixEpoch;
                 });
                 services.AddTokenAuthentication(Configuration);
                 services.AddAuthorizationForRegularUser();
@@ -101,7 +103,7 @@ public class LogoutEndToEndTests
     {
         Guid userId;
         string userName;
-        await using (var seedContext = DatabaseFixture.CreateContext())
+        await using (var seedContext = DatabaseFixture.CreateContext(databaseProvider))
         {
             var user = new UserBuilder(seedContext, Configuration.PackageName).WithPassword(UserPassword).Build();
             userId = user.Id;
@@ -122,9 +124,9 @@ public class LogoutEndToEndTests
         return await client.SendAsync(request);
     }
 
-    private static List<UserToken> ReadStoredTokens(Guid userId)
+    private List<UserToken> ReadStoredTokens(Guid userId)
     {
-        using var verificationContext = DatabaseFixture.CreateContext();
+        using var verificationContext = DatabaseFixture.CreateContext(databaseProvider);
         return verificationContext.UserTokens.AsNoTracking().Where(token => token.IdUser == userId).ToList();
     }
 

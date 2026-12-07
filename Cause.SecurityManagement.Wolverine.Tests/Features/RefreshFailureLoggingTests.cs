@@ -67,6 +67,19 @@ public class RefreshFailureLoggingTests
         logger.CapturedText.Should().Contain(SomeUserId);
     }
 
+    [Test]
+    public async Task CancelledRequest_WhenRefreshingThroughEndpoint_ShouldRethrowAndLogNothing()
+    {
+        var logger = new CapturingLogger<RefreshEndpoint>();
+        var tokenRefresher = Substitute.For<IEntityTokenRefresher>();
+        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(new OperationCanceledException());
+
+        var act = () => RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger.CapturedText.Should().BeEmpty();
+    }
+
     [TestCaseSource(nameof(ExternalSystemRefreshFailures))]
     public async Task ExternalSystemRefreshFailure_WhenRefreshingThroughEndpoint_ShouldNotLogAnyTokenValue(Exception failure)
     {
