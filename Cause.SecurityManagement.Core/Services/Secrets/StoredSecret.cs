@@ -71,7 +71,7 @@ public static class StoredSecret
         return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(trimmedStored), Encoding.UTF8.GetBytes(expected));
     }
 
-    private static bool StartsWithPrefix(string value)
+    internal static bool StartsWithPrefix(string value)
     {
         return value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
     }

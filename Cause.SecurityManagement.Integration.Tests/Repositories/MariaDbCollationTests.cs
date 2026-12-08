@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Management;
 using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
@@ -35,6 +36,17 @@ public class MariaDbCollationTests() : IntegrationTestBase(DatabaseProvider.Mari
         externalSystemRepositoryLogger = new CapturingLogger<ExternalSystemRepository<TestUser>>();
         userRepository = new UserRepository<TestUser>(Context, userRepositoryLogger);
         externalSystemRepository = new ExternalSystemRepository<TestUser>(Resolve<IScopedDbContextProvider<TestUser>>(), externalSystemRepositoryLogger);
+    }
+
+    [Test]
+    public async Task SystemStoredWithPaddedName_WhenCreatingAnotherWithTheTrimmedName_IsRefusedOnMariaDb()
+    {
+        var name = $"Billing {Guid.NewGuid():N}";
+        new ExternalSystemBuilder(Context).WithName($" {name} ").Build();
+
+        var result = await Resolve<IExternalSystemManagementService>().CreateTokenSystemAsync(name);
+
+        result.Outcome.Should().Be(ExternalSystemKeyOutcome.NameAlreadyUsed);
     }
 
     [Test]

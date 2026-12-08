@@ -58,6 +58,14 @@ namespace Cause.SecurityManagement.Core.Repositories
                 .ToList();
         }
 
+        public List<UserPermission> GetAssignedToUser(Guid userId)
+        {
+            return context.UserPermissions.AsNoTracking()
+                .Where(uc => uc.IdUser == userId)
+                .Include(uc => uc.Permission)
+                .ToList();
+        }
+
         /// <summary>
         /// The permissions given directly to the user; none when the user is inactive or unknown.
         /// </summary>

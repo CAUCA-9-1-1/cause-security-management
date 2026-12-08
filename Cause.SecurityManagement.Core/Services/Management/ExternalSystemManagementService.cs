@@ -64,7 +64,7 @@ namespace Cause.SecurityManagement.Core.Services.Management
 
             var trimmedName = name.Trim();
             var lowerCaseName = trimmedName.ToLowerInvariant();
-            if (await context.ExternalSystems.AsNoTracking().AnyAsync(candidate => candidate.Name.ToLower() == lowerCaseName, cancellationToken))
+            if (await context.ExternalSystems.AsNoTracking().AnyAsync(candidate => candidate.Name.Trim().ToLower() == lowerCaseName, cancellationToken))
                 return new ExternalSystemKeyResult(ExternalSystemKeyOutcome.NameAlreadyUsed);
 
             var apiKey = GenerateApiKey();

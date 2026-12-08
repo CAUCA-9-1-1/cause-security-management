@@ -557,7 +557,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Temporary-Passw0rd-1", IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
-            userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
+            userPermissionRepository.GetAssignedToUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
 
             var result = await userManagementService.UpdateUserAsync(user);
 
@@ -578,7 +578,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = blankPassword, IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
-            userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
+            userPermissionRepository.GetAssignedToUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
             userRepository.GetPasswordAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns("storedPassword");
 
             var result = await userManagementService.UpdateUserAsync(user);
@@ -593,7 +593,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = "Temporary-Passw0rd-1", IsActive = true };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
-            userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
+            userPermissionRepository.GetAssignedToUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
 
             await userManagementService.UpdateUserAsync(user);
 
@@ -607,7 +607,7 @@ namespace Cause.SecurityManagement.Tests.Services
             var user = new User { Id = Guid.NewGuid(), UserName = "someone", Password = null, IsActive = false };
             userRepository.AnyAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns(true);
             userGroupRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserGroup>());
-            userPermissionRepository.GetForUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
+            userPermissionRepository.GetAssignedToUser(Arg.Any<Guid>()).Returns(new List<UserPermission>());
             userRepository.GetPasswordAsync(Arg.Is(user.Id), Arg.Any<CancellationToken>()).Returns("storedPassword");
 
             var result = await userManagementService.UpdateUserAsync(user);

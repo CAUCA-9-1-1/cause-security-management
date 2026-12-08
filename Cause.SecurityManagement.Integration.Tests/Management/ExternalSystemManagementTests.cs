@@ -80,6 +80,17 @@ public class ExternalSystemManagementTests : IntegrationTestBase
     }
 
     [Test]
+    public async Task SystemStoredWithPaddedName_WhenCreatingAnotherWithTheTrimmedName_IsRefused()
+    {
+        var name = $"Billing {Guid.NewGuid():N}";
+        new ExternalSystemBuilder(Context).WithName($" {name} ").Build();
+
+        var result = await _management.CreateTokenSystemAsync(name);
+
+        result.Outcome.Should().Be(ExternalSystemKeyOutcome.NameAlreadyUsed);
+    }
+
+    [Test]
     public async Task Systems_WhenListed_NeverCarryAKey()
     {
         var created = (await _management.CreateTokenSystemAsync("Listed system")).Key!;

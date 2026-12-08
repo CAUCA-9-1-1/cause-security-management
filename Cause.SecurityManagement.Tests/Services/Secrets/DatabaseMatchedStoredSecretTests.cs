@@ -52,6 +52,17 @@ public class DatabaseMatchedStoredSecretTests
     }
 
     [Test]
+    public void ValueWithThePrefixInAnotherCasing_WhenItsHashIsThatOfThePresentedValue_ShouldNotBeConfirmed()
+    {
+        var stored = "SHA256:" + StoredSecret.Hash(Secret)[StoredSecret.Prefix.Length..];
+
+        var confirmed = DatabaseMatchedStoredSecret.IsConfirmed(logger, ownerId, (stored, Secret));
+
+        confirmed.Should().BeFalse();
+        logger.Warnings.Should().BeEmpty();
+    }
+
+    [Test]
     public void SessionRow_WhenOnlyTheRefreshTokenMatchesOrdinally_ShouldBeConfirmedWithoutWarning()
     {
         var confirmed = DatabaseMatchedStoredSecret.IsConfirmed(logger, ownerId, ("other-access", "presented-access"), (Secret, Secret));

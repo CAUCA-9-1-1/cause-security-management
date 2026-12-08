@@ -139,7 +139,7 @@ namespace Cause.SecurityManagement.Core.Services
             }
 
             var userPermissions = user.Permissions.ToList();
-            var dbUserPermissions = userPermissionRepository.GetForUser(user.Id);
+            var dbUserPermissions = userPermissionRepository.GetAssignedToUser(user.Id);
 
             dbUserPermissions.ForEach(userPermission =>
             {
