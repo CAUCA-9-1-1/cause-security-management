@@ -37,6 +37,10 @@ public class CertificateAuthenticationHandler(
         {
             return AuthenticateResult.NoResult();
         }
+        catch (OperationCanceledException) when (Context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception exception)
         {
             return AuthenticateResult.Fail(exception);

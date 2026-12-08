@@ -143,6 +143,30 @@ public class CertificateAuthenticationHandlerTests
     }
 
     [Test]
+    public async Task RepositoryCancelled_WhenRequestAborted_ShouldPropagateCancellation()
+    {
+        await StartHostAsync(externalSystem: null, repositoryThrowsOperationCanceledException: true, abortRequest: true);
+        using var client = apiServer.CreateClient();
+
+        var act = () => client.GetAsync("/secure");
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Test]
+    public async Task RepositoryCancelled_WhenRequestNotAborted_ShouldFail()
+    {
+        await StartHostAsync(externalSystem: null, repositoryThrowsOperationCanceledException: true);
+        using var client = apiServer.CreateClient();
+
+        var response = await client.GetAsync("/authenticate-result");
+
+        response.Headers.GetValues("X-Authenticate-Succeeded").Single().Should().Be("False");
+        response.Headers.GetValues("X-Authenticate-None").Single().Should().Be("False");
+        response.Headers.GetValues("X-Authenticate-HasFailure").Single().Should().Be("True");
+    }
+
+    [Test]
     public async Task AllowAnonymousEndpoint_WhenCertificateNotPresented_ShouldSucceedAndNotLogFromHandler()
     {
         await StartAuthorizationPipelineHostAsync(certificateNotPresented: true);
@@ -277,7 +301,9 @@ public class CertificateAuthenticationHandlerTests
         ExternalSystem externalSystem,
         bool repositoryThrowsDuplicateCertificateSubjectException = false,
         bool useExceptionHandlerMiddleware = false,
-        bool certificateNotPresented = false)
+        bool certificateNotPresented = false,
+        bool repositoryThrowsOperationCanceledException = false,
+        bool abortRequest = false)
     {
         certificateValidator = Substitute.For<ICertificateValidator>();
         certificateValidator.GetUserDn().Returns(CertificateSubject);
@@ -294,6 +320,11 @@ public class CertificateAuthenticationHandlerTests
         {
             repository.GetByCertificateSubjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
                 .ThrowsAsync(new DuplicateCertificateSubjectException(CertificateSubject));
+        }
+        else if (repositoryThrowsOperationCanceledException)
+        {
+            repository.GetByCertificateSubjectAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(new OperationCanceledException());
         }
         else
         {
@@ -316,6 +347,15 @@ public class CertificateAuthenticationHandlerTests
                 });
                 webBuilder.Configure(app =>
                 {
+                    if (abortRequest)
+                    {
+                        app.Use(async (context, next) =>
+                        {
+                            context.RequestAborted = new CancellationToken(canceled: true);
+                            await next(context);
+                        });
+                    }
+
                     if (useExceptionHandlerMiddleware)
                     {
                         app.UseExceptionHandler(errorApp =>
