@@ -68,8 +68,8 @@ namespace Cause.SecurityManagement.Core.Repositories
         /// <summary>
         /// Replaces the stored API key of a system, only when it still holds <paramref name="currentStoredKey"/>, so
         /// that a key replaced in the meantime is never overwritten. The login that upgrades a key stored as is to its
-        /// hash relies on it: when a management call replaced the key after the login read it, the new key is kept and
-        /// the login still succeeds.
+        /// hash relies on it: when a management call replaced the key after the login read it, the new key is kept.
+        /// That login then fails like an unknown key, because <see cref="ApiKeyStillMatchesAsync"/> no longer matches.
         /// </summary>
         /// <param name="idExternalSystem">The system.</param>
         /// <param name="currentStoredKey">The stored key that was read.</param>
