@@ -3,11 +3,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
-using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Models.ValidationCode;
 using Cause.SecurityManagement.Core.Repositories;
-using Microsoft.Extensions.Options;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Cause.SecurityManagement.Core.Services.Secrets;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Logging;
 
 namespace Cause.SecurityManagement.Core.Services;
 
@@ -16,19 +18,20 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
     IAuthenticableEntityRepository<TEntity> repository,
     IAuthenticationMultiFactorHandler<TEntity> multiFactorHandler,
     IEntityTokenGenerator<TEntityToken> entityTokenGenerator,
-    IOptions<SecurityConfiguration> configuration) : IEntityAuthenticator
+    IPasswordHashService passwordHashService,
+    IPasswordRuleValidator passwordRuleValidator,
+    ILogger logger = null) : IEntityAuthenticator
     where TEntity : class, IAuthenticableEntity
     where TEntityToken : BaseToken
 {
-    private readonly SecurityConfiguration configuration = configuration.Value;
     protected readonly IAuthenticationMultiFactorHandler<TEntity> MultiFactorHandler = multiFactorHandler;
 
-    public virtual async Task<LoginResult> LoginAsync(string userName, string password)
+    public virtual async Task<LoginResult> LoginAsync(string userName, string password, CancellationToken cancellationToken = default)
     {
         if (!HasLoginInformation(userName, password))
             return null;
-        var (entityFound, roles) = GetEntity(userName, password);
-        var (token, entity) = await GenerateTokenIfEntityCanLogInAsync(entityFound, roles);
+        var (entityFound, roles) = await GetEntityAsync(userName, password, cancellationToken);
+        var (token, entity) = await GenerateTokenIfEntityCanLogInAsync(entityFound, roles, cancellationToken);
         if (entity == null || token == null)
             return null;
         return new LoginResult
@@ -47,19 +50,19 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
 
     private static bool HasLoginInformation(string userName, string password) => !string.IsNullOrWhiteSpace(userName) && !string.IsNullOrWhiteSpace(password);
 
-    protected virtual async Task<(TEntityToken token, TEntity entity)> GenerateTokenIfEntityCanLogInAsync(TEntity entityFound, string role)
+    protected virtual async Task<(TEntityToken token, TEntity entity)> GenerateTokenIfEntityCanLogInAsync(TEntity entityFound, string role, CancellationToken cancellationToken)
     {
-        var entity = CanLogIn(entityFound) ? (await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, role), entityFound) : (null, null);
+        var entity = await CanLogInAsync(entityFound, cancellationToken) ? (await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, role, cancellationToken), entityFound) : (null, null);
         await MultiFactorHandler.SendValidationCodeWhenNeededAsync(entity.entityFound);
         return entity;
     }
 
-    public async Task<LoginResult> ValidateMultiFactorCodeAsync(ValidationInformation validationInformation)
+    public async Task<LoginResult> ValidateMultiFactorCodeAsync(ValidationInformation validationInformation, CancellationToken cancellationToken = default)
     {
-        var (entityFound, roles) = GetEntity(currentUserService.GetUserId());
+        var (entityFound, roles) = await GetEntityAsync(currentUserService.GetUserId(), cancellationToken);
         if (entityFound != null && await MultiFactorHandler.CodeIsValidAsync(entityFound, validationInformation.ValidationCode, ValidationCodeType.MultiFactorLogin))
         {
-            var (token, entity) = (await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, roles), entityFound);
+            var (token, entity) = (await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, roles, cancellationToken), entityFound);
             if (token == null)
                 return null;
             return new LoginResult
@@ -78,29 +81,57 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
         throw new InvalidValidationCodeException("The validation code is invalid for this entity.");
     }
 
-    public virtual async Task<BaseToken> GenerateRecoveryTokenAsync(Guid entityId)
+    public virtual async Task<BaseToken> GenerateRecoveryTokenAsync(Guid entityId, CancellationToken cancellationToken = default)
     {
-        var entityFound = repository.GetEntityById(entityId);
+        var entityFound = await repository.GetEntityByIdAsync(entityId, cancellationToken);
         if (entityFound != null)
         {
-            return await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, SecurityRoles.UserRecovery);
+            return await entityTokenGenerator.GenerateEntityTokenAsync(entityFound, SecurityRoles.UserRecovery, cancellationToken);
         }
         return null;
     }
 
-    protected virtual (TEntity entity, string rolesToGive) GetEntity(Guid entityId)
+    protected virtual async Task<(TEntity entity, string rolesToGive)> GetEntityAsync(Guid entityId, CancellationToken cancellationToken)
     {
-        var entityFound = repository.GetEntityById(entityId);
+        var entityFound = await repository.GetEntityByIdAsync(entityId, cancellationToken);
         return (entityFound, GetSecurityRole(entityFound));
     }
 
-    protected virtual (TEntity user, string rolesToGive) GetEntity(string userName, string password)
+    protected virtual async Task<(TEntity user, string rolesToGive)> GetEntityAsync(string userName, string password, CancellationToken cancellationToken)
     {
-        var encodedPassword = new PasswordGenerator().EncodePassword(password, configuration.PackageName);
-        var entityFound = repository.GetEntity(userName, encodedPassword);
-        if (entityFound == null)
+        var candidates = await repository.GetActiveEntitiesByUserNameAsync(userName, cancellationToken);
+        if (candidates.Count == 0)
+        {
+            await passwordHashService.VerifyAgainstDummyAsync(password, cancellationToken);
             return (null, null);
-        return (entityFound, GetRoleFromUser(entityFound));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            var verification = await passwordHashService.VerifyAsync(candidate.Password, password, cancellationToken);
+            if (verification == PasswordVerificationResult.Failed)
+                continue;
+
+            if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+                await TryUpgradePasswordHashAsync(candidate, password, cancellationToken);
+
+            return (candidate, GetRoleFromUser(candidate));
+        }
+
+        return (null, null);
+    }
+
+    private async Task TryUpgradePasswordHashAsync(TEntity entity, string password, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var newHash = await passwordHashService.HashAsync(password, cancellationToken);
+            await repository.UpdatePasswordHashAsync(entity.Id, entity.Password, newHash, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger?.LogWarning(exception, "The stored password of entity {EntityId} could not be upgraded to the current format; the login continues.", entity.Id);
+        }
     }
 
     private string GetRoleFromUser(TEntity entity)
@@ -125,9 +156,18 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
         return SecurityManagementOptions.MultiFactorAuthenticationIsActivated && entity.TwoFactorAuthenticatorEnabled;
     }
 
-    public bool IsLoggedIn(string refreshToken)
+    /// <summary>
+    /// Whether the current entity has a session for <paramref name="refreshToken"/>.
+    /// </summary>
+    /// <param name="refreshToken">The refresh token received from the client.</param>
+    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <returns><c>false</c> for a blank value or a value that looks like a stored hash.</returns>
+    public async Task<bool> IsLoggedInAsync(string refreshToken, CancellationToken cancellationToken = default)
     {
-        return repository.HasToken(currentUserService.GetUserId(), refreshToken);
+        if (!StoredSecret.IsAcceptablePresentedValue(refreshToken))
+            return false;
+
+        return await repository.HasTokenAsync(currentUserService.GetUserId(), refreshToken, cancellationToken);
     }
 
     public virtual async Task<bool> ChangePasswordAsync(string newPassword, CancellationToken cancellationToken = default)
@@ -135,67 +175,63 @@ public abstract class BaseAuthenticator<TEntity, TEntityToken>(
         if (string.IsNullOrWhiteSpace(newPassword))
             return false;
 
-        var entity = repository.GetEntityById(currentUserService.GetUserId());
+        passwordRuleValidator.EnsurePasswordMeetsRules(newPassword);
+
+        var entity = await repository.GetEntityByIdAsync(currentUserService.GetUserId(), cancellationToken).ConfigureAwait(false);
         if (entity == null)
             return false;
 
         await OnPasswordChangingAsync(entity, cancellationToken).ConfigureAwait(false);
-        entity.Password = new PasswordGenerator().EncodePassword(newPassword, configuration.PackageName);
+        entity.Password = await passwordHashService.HashAsync(newPassword, cancellationToken).ConfigureAwait(false);
         entity.PasswordMustBeResetAfterLogin = false;
-        repository.SaveChanges();
+        await repository.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await OnPasswordChangedAsync(entity, cancellationToken).ConfigureAwait(false);
         return true;
-    }
-
-    public void ChangePassword(string newPassword)
-    {
-        if (!ChangePasswordAsync(newPassword).GetAwaiter().GetResult())
-            throw new InvalidOperationException("The password was not changed: the new password is blank or the current user is unknown or inactive.");
     }
 
     protected abstract Task OnPasswordChangingAsync(TEntity entity, CancellationToken cancellationToken);
 
     protected abstract Task OnPasswordChangedAsync(TEntity entity, CancellationToken cancellationToken);
 
-    protected virtual bool CanLogIn(TEntity entity)
+    protected virtual async Task<bool> CanLogInAsync(TEntity entity, CancellationToken cancellationToken)
     {
-        return entity != null && HasRequiredPermissionToLogIn(entity);
+        return entity != null && await HasRequiredPermissionToLogInAsync(entity, cancellationToken);
     }
 
-    protected virtual bool HasRequiredPermissionToLogIn(TEntity entity)
+    protected virtual Task<bool> HasRequiredPermissionToLogInAsync(TEntity entity, CancellationToken cancellationToken)
     {
-        return true;
+        return Task.FromResult(true);
     }
 
-    public async Task SendNewCodeAsync(ValidationCodeCommunicationType communicationType = ValidationCodeCommunicationType.Sms)
+    public async Task SendNewCodeAsync(ValidationCodeCommunicationType communicationType = ValidationCodeCommunicationType.Sms, CancellationToken cancellationToken = default)
     {
-        var user = repository.GetEntityById(currentUserService.GetUserId());
+        var user = await repository.GetEntityByIdAsync(currentUserService.GetUserId(), cancellationToken);
         await MultiFactorHandler.SendNewValidationCodeAsync(user, communicationType);
     }
 
-    public async Task RecoverAccountAsync(string usernameOrEmail)
+    public async Task RecoverAccountAsync(string usernameOrEmail, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(usernameOrEmail))
             return;
-        var entity = repository.GetEntityByUsername(usernameOrEmail.Trim());
+        var entity = await repository.GetEntityByUsernameAsync(usernameOrEmail.Trim(), cancellationToken);
         if (entity == null)
             return;
         await MultiFactorHandler.SendAccountRecoveryCodeAsync(entity);
     }
 
-    public async Task<LoginResult> ValidateAccountRecoveryAsync(string usernameOrEmail, string validationCode)
+    public async Task<LoginResult> ValidateAccountRecoveryAsync(string usernameOrEmail, string validationCode, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(usernameOrEmail))
             return null;
-        var entity = repository.GetEntityByUsername(usernameOrEmail.Trim());
-        return entity == null ? null : await GetValidationResultAsync(validationCode, entity);
+        var entity = await repository.GetEntityByUsernameAsync(usernameOrEmail.Trim(), cancellationToken);
+        return entity == null ? null : await GetValidationResultAsync(validationCode, entity, cancellationToken);
     }
 
-    private async Task<LoginResult> GetValidationResultAsync(string validationCode, TEntity entity)
+    private async Task<LoginResult> GetValidationResultAsync(string validationCode, TEntity entity, CancellationToken cancellationToken)
     {
         if (await MultiFactorHandler.CodeIsValidAsync(entity, validationCode, ValidationCodeType.AccountRecovery))
         {
-            var token = await GenerateRecoveryTokenAsync(entity.Id);
+            var token = await GenerateRecoveryTokenAsync(entity.Id, cancellationToken);
             return GenerateRecoveryResult(token, entity);
         }
 

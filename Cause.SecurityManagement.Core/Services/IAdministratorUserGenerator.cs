@@ -1,7 +1,10 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace Cause.SecurityManagement.Core.Services
 {
     public interface IAdministratorUserGenerator
     {
-        void EnsureAdminIsCreated();
+        Task EnsureAdminIsCreatedAsync(CancellationToken cancellationToken = default);
     }
 }

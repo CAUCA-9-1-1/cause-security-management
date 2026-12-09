@@ -2,6 +2,7 @@
 using Cause.SecurityManagement.Core;
 
 using System.Threading.Tasks;
+using System.Threading;
 
 using Cause.SecurityManagement.Models;
 
@@ -10,6 +11,7 @@ using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
 
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 
 using AwesomeAssertions;
 
@@ -39,7 +41,7 @@ public class UserTokenRefresherWithoutDeviceManagerTests
         repository = Substitute.For<IUserRepository<User>>();
         tokenGenerator = Substitute.For<ITokenGenerator>();
         tokenReader = Substitute.For<ITokenReader>();
-        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration));
+        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), Substitute.For<IUserPermissionService>(), Substitute.For<IStoredSecretFormatPolicy>());
     }
 
     [Test]
@@ -50,8 +52,8 @@ public class UserTokenRefresherWithoutDeviceManagerTests
         var someUserId = Guid.NewGuid();
         var someUserToken = new UserToken { ForIssuer = null, AccessToken = someAccessToken, RefreshToken = someRefreshToken, IdUser = someUserId };
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);
@@ -85,7 +87,7 @@ public class UserTokenRefresherWithDeviceManagerTests
         tokenReader = Substitute.For<ITokenReader>();
         deviceManager = Substitute.For<IDeviceManager>();
 
-        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), deviceManager);
+        refresher = new UserTokenRefresher<User>(repository, tokenGenerator, tokenReader, Options.Create(configuration), Substitute.For<IUserPermissionService>(), Substitute.For<IStoredSecretFormatPolicy>(), deviceManager);
     }
 
     [Test]
@@ -98,8 +100,8 @@ public class UserTokenRefresherWithDeviceManagerTests
         var someUserToken = new UserToken { ForIssuer = null, AccessToken = someAccessToken, RefreshToken = someRefreshToken, IdUser = someUserId, SpecificDeviceId = someDeviceId };
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
 
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);
@@ -121,8 +123,8 @@ public class UserTokenRefresherWithDeviceManagerTests
         var someUser = new User { Id = someUserId, UserName = "Papouche128" };
         var someDeviceId = Guid.NewGuid();
         deviceManager.GetCurrentDeviceIdAsync(Arg.Is(someUserId)).Returns(someDeviceId);
-        repository.GetEntityById(Arg.Is(someUserId)).Returns(someUser);
-        repository.GetToken(Arg.Is(someUserId), Arg.Is(someRefreshToken)).Returns(someUserToken);
+        repository.GetEntityByIdAsync(Arg.Is(someUserId), Arg.Any<CancellationToken>()).Returns(someUser);
+        repository.GetTokenAsync(Arg.Is(someUserId), Arg.Is(someRefreshToken), Arg.Any<CancellationToken>()).Returns(someUserToken);
         tokenReader.GetSidFromExpiredToken(Arg.Is(someAccessToken)).Returns(someUserId.ToString());
 
         _ = await refresher.GetNewAccessTokenAsync(someAccessToken, someRefreshToken);

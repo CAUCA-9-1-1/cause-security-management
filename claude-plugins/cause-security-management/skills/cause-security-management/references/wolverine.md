@@ -63,8 +63,20 @@ OData group feed stays the host's responsibility, as with MVC.
   builder.Services.AddScoped<IGroupManagementAuthorizer, MyGroupManagementAuthorizer>();
   ```
 - `GET /api/Me` comes from the ExternalSystem assembly only, so it is registered once.
+- Since 11.2 every handler takes a `CancellationToken` (no default). `GetAuthenticationStateEndpoint.Handle`
+  became `HandleAsync`; in the ExternalSystem package `ExternalSystemLogonEndpoint.Handle` became
+  `HandleAsync` and `HandleLegacy` became `HandleLegacyAsync`. Routes are unchanged.
+- `SetPasswordEndpoint.HandleAsync` takes an `IPasswordRuleValidator` (injected by Wolverine) and answers 400
+  with a `ValidationProblemDetails` on `NewPassword` when a password rule is not met (keys
+  `password.minimumLength`, `password.digit`, `password.lowercase`, `password.uppercase`,
+  `password.specialCharacter`), before the token is consumed.
+- The refresh endpoints follow the 11.2 refusals (inactive user, password to reset, login permission,
+  temporary session: 401 `Token-Invalid`). There is no logout endpoint and no external-system management
+  endpoint in the Wolverine package: a Wolverine host that needs them keeps the MVC controllers beside it.
 - `/api/Authentication/PasswordSetup` accepts only `UserPasswordSetup` and `UserRecovery`, with the
   same single-use token rule as MVC.
+- `Logon` and `PasswordSetup` answer 503 + `Retry-After` when password hashing stays busy past the wait
+  limit, as on MVC (see [setup.md](setup.md)).
 
 Sagas:
 - `UserLoginSaga`, correlated on the user id: `StartUserLogin(userId)` after a login returning

@@ -1,5 +1,6 @@
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using System;
@@ -27,12 +28,21 @@ namespace Cause.SecurityManagement.Core.Services
             return value;
         }
 
+        /// <summary>
+        /// Checks that a stored token row belongs to the presented refresh token and has not expired. The row may hold
+        /// the refresh token hashed or as is; the comparison runs in constant time.
+        /// </summary>
+        /// <param name="refreshToken">The refresh token received from the client.</param>
+        /// <param name="token">The stored token row, or <c>null</c> when none was found.</param>
+        /// <exception cref="SecurityTokenException">No row was found.</exception>
+        /// <exception cref="SecurityTokenValidationException">The row does not match the refresh token.</exception>
+        /// <exception cref="SecurityTokenExpiredException">The row expired and refresh tokens can expire.</exception>
         public void ThrowExceptionWhenTokenIsNotValid(string refreshToken, BaseToken token)
         {
             if (token == null)
                 throw new SecurityTokenException("Invalid token.");
 
-            if (token.RefreshToken != refreshToken)
+            if (!StoredSecret.Matches(token.RefreshToken, refreshToken))
                 throw new SecurityTokenValidationException("Invalid token.");
 
             if (configuration.RefreshTokenCanExpire && token.ExpiresOn < DateTime.Now)

@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Controllers.Management;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Cause.SecurityManagement.Tests.TestHosting;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using FluentValidation;
@@ -13,6 +15,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using NUnit.Framework;
 
@@ -34,7 +37,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
                 .Returns(new ValidationResult());
             controller = new TestableUserEditionController(userNameAvailability, userValidator)
             {
-                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = new ServiceCollection().AddSingleton(TestPasswordRules.Create()).BuildServiceProvider() } },
                 ProblemDetailsFactory = new TestProblemDetailsFactory(),
             };
         }
@@ -239,6 +242,107 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
 
             await userNameAvailability.Received().IsAvailableAsync("dispatcher", Guid.Empty, Arg.Any<CancellationToken>());
         }
+        [Test]
+        public async Task WhenTheNewPasswordBreaksTheRules_SaveAsync_ShouldReturnTheKeysOfEveryUnmetRuleWithoutWriting()
+        {
+            controller.CanEdit = true;
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = "abc" } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            var problem = result.Should().BeAssignableTo<ObjectResult>().Which.Value.Should().BeOfType<ValidationProblemDetails>().Subject;
+            (result as ObjectResult).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+            problem.Errors["Login.Password"].Should().BeEquivalentTo("password.minimumLength", "password.digit", "password.uppercase", "password.specialCharacter");
+            controller.CanEditCalled.Should().BeFalse();
+            controller.WriteForEditionCalled.Should().BeFalse();
+        }
+
+        [Test]
+        public async Task WhenTheBodyFailsValidationAndThePasswordIsWeak_SaveAsync_ShouldReportBothKindsOfErrors()
+        {
+            userValidator.ValidateAsync(Arg.Any<UserForEdition>(), Arg.Any<CancellationToken>())
+                .Returns(new ValidationResult(new[] { new ValidationFailure("Login.UserName", "must not be empty") }));
+            var user = new UserForEdition { Login = new UserLoginForEdition { Password = "abc" } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            var problem = result.Should().BeAssignableTo<ObjectResult>().Which.Value.Should().BeOfType<ValidationProblemDetails>().Subject;
+            problem.Errors.Should().ContainKey("Login.UserName").And.ContainKey("Login.Password");
+        }
+
+        [Test]
+        public async Task WhenTheNewPasswordIsCompliant_SaveAsync_ShouldWrite()
+        {
+            controller.CanEdit = true;
+            controller.Outcome = UserSaveOutcome.Done;
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = TestPasswordRules.CompliantPassword } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<NoContentResult>();
+            controller.WriteForEditionCalled.Should().BeTrue();
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("  ")]
+        public async Task WhenThePasswordIsEmpty_SaveAsync_ShouldNotCheckTheRulesAndWrite(string emptyPassword)
+        {
+            controller.CanEdit = true;
+            controller.Outcome = UserSaveOutcome.Done;
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = emptyPassword } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<NoContentResult>();
+            controller.WriteForEditionCalled.Should().BeTrue();
+        }
+
+        [Test]
+        public async Task WhenTheRulesAreDisabled_SaveAsync_ShouldWriteAWeakPassword()
+        {
+            UseRules(TestPasswordRules.Create(options => options.IsEnabled = false));
+            controller.CanEdit = true;
+            controller.Outcome = UserSaveOutcome.Done;
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = "abc" } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<NoContentResult>();
+        }
+
+        [Test]
+        public async Task WhenTheMinimumLengthIsRelaxed_SaveAsync_ShouldWriteAShorterPassword()
+        {
+            UseRules(TestPasswordRules.Create(options => options.MinimumLength = 8));
+            controller.CanEdit = true;
+            controller.Outcome = UserSaveOutcome.Done;
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = "Abcd-123" } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<NoContentResult>();
+        }
+
+        [Test]
+        public async Task WhenThePasswordHashIsBusy_SaveAsync_ShouldAnswerServiceUnavailableWithRetryAfter()
+        {
+            controller.CanEdit = true;
+            controller.WriteFailure = new PasswordHashingBusyException();
+            var user = new UserForEdition { Id = Guid.NewGuid(), Login = new UserLoginForEdition { Password = TestPasswordRules.CompliantPassword } };
+
+            var result = await controller.SaveAsync(user, CancellationToken.None);
+
+            result.Should().BeOfType<StatusCodeResult>()
+                .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+            controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+        }
+
+        private void UseRules(IPasswordRuleValidator rules)
+        {
+            controller.ControllerContext.HttpContext.RequestServices = new ServiceCollection().AddSingleton(rules).BuildServiceProvider();
+        }
+
 
         private sealed class TestableUserEditionController(
             IUserNameAvailabilityReader userNameAvailability,
@@ -253,6 +357,7 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             public Guid GeneratedId { get; set; } = Guid.NewGuid();
             public bool ReadForEditionCalled { get; private set; }
             public bool WriteForEditionCalled { get; private set; }
+            public Exception WriteFailure { get; set; }
 
             protected override Task<bool> CanEditUserAsync(Guid userId, CancellationToken cancellationToken)
             {
@@ -272,6 +377,8 @@ namespace Cause.SecurityManagement.Tests.Controllers.Management
             protected override Task<UserSaveResult> WriteForEditionAsync(UserForEdition user, CancellationToken cancellationToken)
             {
                 WriteForEditionCalled = true;
+                if (WriteFailure != null)
+                    return Task.FromException<UserSaveResult>(WriteFailure);
                 return Task.FromResult(Outcome switch
                 {
                     UserSaveOutcome.Done => UserSaveResult.Done(GeneratedId),

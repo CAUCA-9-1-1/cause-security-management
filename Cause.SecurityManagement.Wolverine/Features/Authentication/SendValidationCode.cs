@@ -27,7 +27,8 @@ public class SendValidationCodeEndpoint
     public static async Task<IResult> HandleAsync(
         ValidationCodeCommunicationType communicationType,
         IEntityAuthenticator authenticator,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
     {
         var decision = httpContext.GetAuthenticationRequestThrottle().TryResendValidationCode(httpContext.GetThrottledUserId());
         if (!decision.IsAllowed)
@@ -35,7 +36,7 @@ public class SendValidationCodeEndpoint
 
         try
         {
-            await authenticator.SendNewCodeAsync(communicationType);
+            await authenticator.SendNewCodeAsync(communicationType, cancellationToken);
             return Results.Ok();
         }
         catch (UserValidationCodeNotFoundException)

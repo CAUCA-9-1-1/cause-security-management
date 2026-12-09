@@ -2,6 +2,7 @@ using AwesomeAssertions;
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
 using Cause.SecurityManagement.Integration.Tests.TestData;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using NUnit.Framework;
 
@@ -21,12 +22,12 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     }
 
     [Test]
-    public void ExternalSystem_WhenLoggingInWithValidApiKey_ReturnsToken()
+    public async Task ExternalSystem_WhenLoggingInWithValidApiKey_ReturnsToken()
     {
         var builder = NewSystem();
         builder.Build();
 
-        var (token, system) = _authService.Login(builder.ApiKey);
+        var (token, system) = await _authService.LoginAsync(builder.ApiKey);
 
         token.Should().NotBeNull();
         token!.AccessToken.Should().NotBeNullOrEmpty();
@@ -35,24 +36,24 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     }
 
     [Test]
-    public void ExternalSystem_WhenLoggingInWithUnknownApiKey_ReturnsNullTuple()
+    public async Task ExternalSystem_WhenLoggingInWithUnknownApiKey_ReturnsNullTuple()
     {
-        var (token, system) = _authService.Login("completely-unknown-api-key");
+        var (token, system) = await _authService.LoginAsync("completely-unknown-api-key");
 
         token.Should().BeNull();
         system.Should().BeNull();
     }
 
     [Test]
-    public void TwoActiveSystemsSharingTheApiKey_WhenLoggingIn_ThrowsAndStoresNoToken()
+    public async Task TwoActiveSystemsSharingTheApiKey_WhenLoggingIn_ThrowsAndStoresNoToken()
     {
         var sharedApiKey = Guid.NewGuid().ToString();
         var first = NewSystem().WithApiKey(sharedApiKey).Build();
         var second = NewSystem().WithApiKey(sharedApiKey).Build();
 
-        var act = () => _authService.Login(sharedApiKey);
+        var act = () => _authService.LoginAsync(sharedApiKey);
 
-        act.Should().Throw<DuplicateApiKeyException>()
+        (await act.Should().ThrowAsync<DuplicateApiKeyException>())
             .Which.ExternalSystemIds.Should().BeEquivalentTo([first.Id, second.Id]);
         Context.ExternalSystemTokens
             .Where(token => token.IdExternalSystem == first.Id || token.IdExternalSystem == second.Id)
@@ -60,28 +61,28 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     }
 
     [Test]
-    public void InactiveExternalSystem_WhenLoggingIn_ReturnsNullTuple()
+    public async Task InactiveExternalSystem_WhenLoggingIn_ReturnsNullTuple()
     {
         var builder = NewSystem().IsInactive();
         builder.Build();
 
-        var (token, system) = _authService.Login(builder.ApiKey);
+        var (token, system) = await _authService.LoginAsync(builder.ApiKey);
 
         token.Should().BeNull();
         system.Should().BeNull();
     }
 
     [Test]
-    public void ExternalSystem_AfterLogin_RefreshTokenIsStoredInDatabase()
+    public async Task ExternalSystem_AfterLogin_RefreshTokenIsStoredInDatabase()
     {
         var builder = NewSystem();
         var system = builder.Build();
 
-        var (token, _) = _authService.Login(builder.ApiKey);
+        var (token, _) = await _authService.LoginAsync(builder.ApiKey);
 
         token.Should().NotBeNull();
         var tokenExists = Context.ExternalSystemTokens
-            .Any(t => t.IdExternalSystem == system.Id && t.RefreshToken == token!.RefreshToken);
+            .Any(t => t.IdExternalSystem == system.Id && t.RefreshToken == StoredSecret.Hash(token!.RefreshToken));
         tokenExists.Should().BeTrue();
     }
 
@@ -91,7 +92,7 @@ public class ExternalSystemLoginTests : IntegrationTestBase
         var builder = NewSystem();
         builder.Build();
 
-        var (loginToken, _) = _authService.Login(builder.ApiKey);
+        var (loginToken, _) = await _authService.LoginAsync(builder.ApiKey);
         loginToken.Should().NotBeNull();
 
         var newAccessToken = await _authService.RefreshAccessTokenAsync(
@@ -106,7 +107,7 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     {
         var builder = NewSystem();
         builder.Build();
-        var (loginToken, _) = _authService.Login(builder.ApiKey);
+        var (loginToken, _) = await _authService.LoginAsync(builder.ApiKey);
         loginToken.Should().NotBeNull();
 
         var act = () => _authService.RefreshAccessTokenAsync(
@@ -118,11 +119,11 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     [TestCase(null)]
     [TestCase("")]
     [TestCase("   ")]
-    public void BlankApiKey_WhenLoggingIn_ReturnsNullTupleAndDoesNotMatchASystemWithAnEmptyApiKey(string? blankApiKey)
+    public async Task BlankApiKey_WhenLoggingIn_ReturnsNullTupleAndDoesNotMatchASystemWithAnEmptyApiKey(string? blankApiKey)
     {
         NewSystem().WithApiKey("").Build();
 
-        var (token, system) = _authService.Login(blankApiKey!);
+        var (token, system) = await _authService.LoginAsync(blankApiKey!);
 
         token.Should().BeNull();
         system.Should().BeNull();
@@ -133,7 +134,7 @@ public class ExternalSystemLoginTests : IntegrationTestBase
     {
         var builder = NewSystem();
         var externalSystem = builder.Build();
-        var (loginToken, _) = _authService.Login(builder.ApiKey);
+        var (loginToken, _) = await _authService.LoginAsync(builder.ApiKey);
         externalSystem.IsActive = false;
         Context.SaveChanges();
 

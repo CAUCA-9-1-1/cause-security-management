@@ -46,9 +46,9 @@ public class RefreshFailureLoggingTests
     {
         var logger = new CapturingLogger<RefreshEndpoint>();
         var tokenRefresher = Substitute.For<IEntityTokenRefresher>();
-        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken).ThrowsAsync(failure);
+        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(failure);
 
-        await RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger);
+        await RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger, CancellationToken.None);
 
         logger.CapturedText.Should().NotBeEmpty();
         logger.CapturedText.Should().NotContain(AccessToken).And.NotContain(RefreshToken);
@@ -59,12 +59,25 @@ public class RefreshFailureLoggingTests
     {
         var logger = new CapturingLogger<RefreshEndpoint>();
         var tokenRefresher = Substitute.For<IEntityTokenRefresher>();
-        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken)
+        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidTokenUserException(AccessToken, RefreshToken, SomeUserId));
 
-        await RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger);
+        await RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger, CancellationToken.None);
 
         logger.CapturedText.Should().Contain(SomeUserId);
+    }
+
+    [Test]
+    public async Task CancelledRequest_WhenRefreshingThroughEndpoint_ShouldRethrowAndLogNothing()
+    {
+        var logger = new CapturingLogger<RefreshEndpoint>();
+        var tokenRefresher = Substitute.For<IEntityTokenRefresher>();
+        tokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(new OperationCanceledException());
+
+        var act = () => RefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), tokenRefresher, logger, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger.CapturedText.Should().BeEmpty();
     }
 
     [TestCaseSource(nameof(ExternalSystemRefreshFailures))]
@@ -72,9 +85,9 @@ public class RefreshFailureLoggingTests
     {
         var logger = new CapturingLogger<ExternalSystemRefreshEndpoint>();
         var service = Substitute.For<IExternalSystemAuthenticationService>();
-        service.RefreshAccessTokenAsync(AccessToken, RefreshToken).ThrowsAsync(failure);
+        service.RefreshAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(failure);
 
-        await ExternalSystemRefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), service, logger);
+        await ExternalSystemRefreshEndpoint.HandleAsync(tokens, new DefaultHttpContext(), service, logger, CancellationToken.None);
 
         logger.CapturedText.Should().NotBeEmpty();
         logger.CapturedText.Should().NotContain(AccessToken).And.NotContain(RefreshToken);

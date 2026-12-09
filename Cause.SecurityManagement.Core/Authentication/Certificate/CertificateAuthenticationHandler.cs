@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -18,12 +19,12 @@ public class CertificateAuthenticationHandler(
     IExternalSystemRepository repository)
     : AuthenticationHandler<CertificateAuthenticationOptions>(options, logger, encoder)
 {
-    protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-    { 
+    protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
+    {
         try
         {
             certificateValidator.ValidateCertificate(Request.Headers);
-            return Task.FromResult(AuthenticateResult.Success(GenerateTicket()));
+            return AuthenticateResult.Success(await GenerateTicketAsync(Context.RequestAborted));
         }
         catch (DuplicateCertificateSubjectException exception)
         {
@@ -34,18 +35,22 @@ public class CertificateAuthenticationHandler(
         }
         catch (CertificateNotPresentException)
         {
-            return Task.FromResult(AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
+        }
+        catch (OperationCanceledException) when (Context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception)
         {
-            return Task.FromResult(AuthenticateResult.Fail(exception));
+            return AuthenticateResult.Fail(exception);
         }
     }
 
-    private AuthenticationTicket GenerateTicket()
+    private async Task<AuthenticationTicket> GenerateTicketAsync(CancellationToken cancellationToken)
     {
         var certificateSubjectDn = certificateValidator.GetUserDn();
-        var externalSystem = repository.GetByCertificateSubject(certificateSubjectDn);
+        var externalSystem = await repository.GetByCertificateSubjectAsync(certificateSubjectDn, cancellationToken);
         if (externalSystem == null)
         {
             throw new ExternalSystemNotFound(certificateSubjectDn);

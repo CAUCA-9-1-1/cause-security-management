@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Threading.Tasks;
+using System.Threading;
 using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
@@ -29,13 +30,16 @@ public class ExternalSystemAuthenticationControllerTests
     public void Setup()
     {
         externalSystemAuthenticationService = Substitute.For<IExternalSystemAuthenticationService>();
-        controller = new ExternalSystemAuthenticationController(externalSystemAuthenticationService, Substitute.For<ILogger<ExternalSystemAuthenticationController>>());
+        controller = new ExternalSystemAuthenticationController(externalSystemAuthenticationService, Substitute.For<ILogger<ExternalSystemAuthenticationController>>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() },
+        };
     }
 
     [Test]
-    public void WithoutLoginInformations_WhenLogonForExternalSystem_ShouldReturnUnauthorize()
+    public async Task WithoutLoginInformations_WhenLogonForExternalSystem_ShouldReturnUnauthorize()
     {
-        var result = controller.Logon(null);
+        var result = await controller.Logon(null);
 
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().BeOfType<UnauthorizedResult>();
@@ -43,9 +47,9 @@ public class ExternalSystemAuthenticationControllerTests
     }
 
     [Test]
-    public void WithInvalidLoginInformations_WhenLogonForExternalSystem_ShouldReturnUnauthorize()
+    public async Task WithInvalidLoginInformations_WhenLogonForExternalSystem_ShouldReturnUnauthorize()
     {
-        var result = controller.Logon(externalSystemLoginInformations);
+        var result = await controller.Logon(externalSystemLoginInformations);
 
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().BeOfType<UnauthorizedResult>();
@@ -53,11 +57,11 @@ public class ExternalSystemAuthenticationControllerTests
     }
 
     [Test]
-    public void WithoutHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
+    public async Task WithoutHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
     {
         SetupValidExternalSystemLogin();
 
-        var result = controller.Logon(externalSystemLoginInformations);
+        var result = await controller.Logon(externalSystemLoginInformations);
 
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().Be(null);
@@ -65,12 +69,12 @@ public class ExternalSystemAuthenticationControllerTests
     }
 
     [Test]
-    public void WithValidHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
+    public async Task WithValidHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
     {
         SetAuthorizationHeader("Bearer aToken");
         SetupValidExternalSystemLogin();
 
-        var result = controller.Logon(externalSystemLoginInformations);
+        var result = await controller.Logon(externalSystemLoginInformations);
 
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().Be(null);
@@ -78,12 +82,12 @@ public class ExternalSystemAuthenticationControllerTests
     }
 
     [Test]
-    public void WithInvalidHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
+    public async Task WithInvalidHeaderAuthorization_WhenLogonForExternalSystem_ShouldBeAccepted()
     {
         SetAuthorizationHeader("aToken");
         SetupValidExternalSystemLogin();
 
-        var result = controller.Logon(externalSystemLoginInformations);
+        var result = await controller.Logon(externalSystemLoginInformations);
 
         result.Should().BeOfType<ActionResult<LoginResult>>();
         result.Result.Should().Be(null);
@@ -95,7 +99,7 @@ public class ExternalSystemAuthenticationControllerTests
         var aToken = new ExternalSystemToken();
         var aExternalSystem = new ExternalSystem();
 
-        externalSystemAuthenticationService.Login(Arg.Any<string>()).Returns((aToken, aExternalSystem));
+        externalSystemAuthenticationService.LoginAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns((aToken, aExternalSystem));
     }
 
     private void SetAuthorizationHeader(string value)
@@ -105,21 +109,21 @@ public class ExternalSystemAuthenticationControllerTests
     }
 
     [Test]
-    public void SeveralSystemsSharingTheApiKey_WhenLogonForExternalSystem_ShouldLetTheExceptionSurfaceAsAServerError()
+    public async Task SeveralSystemsSharingTheApiKey_WhenLogonForExternalSystem_ShouldLetTheExceptionSurfaceAsAServerError()
     {
-        externalSystemAuthenticationService.Login(Arg.Any<string>())
-            .Throws(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
+        externalSystemAuthenticationService.LoginAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new DuplicateApiKeyException([Guid.NewGuid(), Guid.NewGuid()]));
 
         var act = () => controller.Logon(externalSystemLoginInformations);
 
-        act.Should().Throw<DuplicateApiKeyException>();
+        await act.Should().ThrowAsync<DuplicateApiKeyException>();
     }
 
     [Test]
     public async Task UnknownOrInactiveSystem_WhenRefreshingForExternalSystem_ShouldReturnUnauthorizeAndFlagTheTokenAsInvalid()
     {
         var systemId = Guid.NewGuid().ToString();
-        externalSystemAuthenticationService.RefreshAccessTokenAsync("access", "refresh")
+        externalSystemAuthenticationService.RefreshAccessTokenAsync("access", "refresh", Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidTokenUserException("access", "refresh", systemId));
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
 

@@ -14,7 +14,11 @@ namespace Cause.SecurityManagement.Core.Services;
 public class TokenGenerator(IOptions<SecurityConfiguration> configuration) : ITokenGenerator
 {
     public readonly int DefaultRefreshTokenLifetimeInMinutes = 9 * 60;
-    public readonly int DefaultAccessTokenLifetimeInMinutes = 60;
+    /// <summary>
+    /// Lifetime of an access token, in minutes, when <see cref="SecurityConfiguration.AccessTokenLifeTimeInMinutes"/> is
+    /// not set: 15.
+    /// </summary>
+    public readonly int DefaultAccessTokenLifetimeInMinutes = 15;
     public readonly int DefaultTemporaryAccessTokenLifetimeInMinutes = 5;
 
     private readonly SecurityConfiguration configuration = configuration.Value;

@@ -1,5 +1,5 @@
 using Cause.SecurityManagement.Integration.Tests.Infrastructure;
-using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 
 namespace Cause.SecurityManagement.Integration.Tests.TestData;
 
@@ -36,7 +36,7 @@ public class UserBuilder
 
     public TestUser Build()
     {
-        var storedPassword = new PasswordGenerator().EncodePassword(_password, _packageName);
+        var storedPassword = LegacyPasswordHash.Encode(_password, _packageName);
 
         var user = new TestUser
         {

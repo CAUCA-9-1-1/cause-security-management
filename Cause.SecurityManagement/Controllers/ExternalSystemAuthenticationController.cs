@@ -20,9 +20,9 @@ public class ExternalSystemAuthenticationController(
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     [SwaggerResponse(StatusCodes.Status500InternalServerError, "The API key is shared by several active external systems")]
     [SwaggerOperation(Summary = "Authenticates an external system using an API key")]
-    public ActionResult<LoginResult> Logon([FromBody] ExternalSystemLoginInformations login)
+    public async Task<ActionResult<LoginResult>> Logon([FromBody] ExternalSystemLoginInformations login)
     {
-        var (token, system) = externalSystemAuthenticationService.Login(login?.Apikey);
+        var (token, system) = await externalSystemAuthenticationService.LoginAsync(login?.Apikey, HttpContext.RequestAborted);
         if (system == null || token == null)
             return Unauthorized();
 
@@ -46,7 +46,7 @@ public class ExternalSystemAuthenticationController(
     {
         try
         {
-            var newAccessToken = await externalSystemAuthenticationService.RefreshAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken);
+            var newAccessToken = await externalSystemAuthenticationService.RefreshAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken, HttpContext.RequestAborted);
             return Ok(new { AccessToken = newAccessToken, tokens.RefreshToken });
         }
         catch (InvalidTokenException exception)
@@ -56,7 +56,7 @@ public class ExternalSystemAuthenticationController(
         }
         catch (InvalidTokenUserException exception)
         {
-            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system. External system id: {ExternalSystemId}.", exception.UserId);
+            logger.LogWarning(exception, "Could not refresh external system's access token - unknown or inactive external system, or session ended. External system id: {ExternalSystemId}.", exception.UserId);
             HttpContext.Response.Headers.Append("Token-Invalid", "true");
         }
         catch (SecurityTokenExpiredException)

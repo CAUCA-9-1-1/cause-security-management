@@ -1,9 +1,14 @@
 using Cause.SecurityManagement.Models;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Secrets;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Cause.SecurityManagement.Core.Repositories
 {
@@ -11,27 +16,34 @@ namespace Cause.SecurityManagement.Core.Repositories
         where TUser : User, new()
     {
         private readonly ISecurityContext<TUser> context;
+        private readonly ILogger logger;
 
-        public ExternalSystemRepository(IScopedDbContextProvider<TUser> contextProvider)
+        public ExternalSystemRepository(IScopedDbContextProvider<TUser> contextProvider, ILogger<ExternalSystemRepository<TUser>> logger = null)
         {
             this.context = contextProvider.GetContext();
+            this.logger = logger ?? NullLogger<ExternalSystemRepository<TUser>>.Instance;
         }
 
-        public void AddToken(ExternalSystemToken token)
+        public async Task AddTokenAsync(ExternalSystemToken token, CancellationToken cancellationToken = default)
         {
             context.Add(token);
-            SaveChanges();
+            await SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        public ExternalSystem GetByApiKey(string apiKey)
+        public async Task<ExternalSystem> GetByApiKeyAsync(string apiKey, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(apiKey))
                 return null;
 
-            var matchingExternalSystems = context.ExternalSystems
-                .Where(externalSystem => externalSystem.ApiKey == apiKey && externalSystem.IsActive
+            var candidates = await context.ExternalSystems
+                .Where(externalSystem => externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .WhereStoredSecretMatches(externalSystem => externalSystem.ApiKey, apiKey)
                 .OrderBy(externalSystem => externalSystem.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var matchingExternalSystems = candidates
+                .Where(externalSystem => DatabaseMatchedStoredSecret.IsConfirmed(logger, externalSystem.Id, (externalSystem.ApiKey, apiKey)))
                 .ToList();
 
             if (matchingExternalSystems.Count > 1)
@@ -42,13 +54,14 @@ namespace Cause.SecurityManagement.Core.Repositories
             return matchingExternalSystems.FirstOrDefault();
         }
 
-        public ExternalSystem GetByCertificateSubject(string certificateSubject)
+        public async Task<ExternalSystem> GetByCertificateSubjectAsync(string certificateSubject, CancellationToken cancellationToken = default)
         {
-            var matchingExternalSystems = context.ExternalSystems
+            var matchingExternalSystems = await context.ExternalSystems
                 .Where(externalSystem => externalSystem.CertificateSubjectDn == certificateSubject && externalSystem.IsActive
                     && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Certificate)
                 .Take(2)
-                .ToList();
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
 
             if (matchingExternalSystems.Count > 1)
             {
@@ -58,25 +71,73 @@ namespace Cause.SecurityManagement.Core.Repositories
             return matchingExternalSystems.FirstOrDefault();
         }
 
-        public ExternalSystem GetById(Guid idExternalSystem)
+        public Task<ExternalSystem> GetByIdAsync(Guid idExternalSystem, CancellationToken cancellationToken = default)
         {
             return context.ExternalSystems
-                .FirstOrDefault(system => system.Id == idExternalSystem && system.IsActive);
+                .FirstOrDefaultAsync(system => system.Id == idExternalSystem && system.IsActive, cancellationToken);
         }
 
-        public ExternalSystemToken GetCurrentToken(Guid idExternalSystem, string refreshToken)
+        public async Task<ExternalSystemToken> GetCurrentTokenAsync(Guid idExternalSystem, string refreshToken, CancellationToken cancellationToken = default)
         {
-            return context.ExternalSystemTokens
-                .FirstOrDefault(t => t.IdExternalSystem == idExternalSystem && t.RefreshToken == refreshToken);
+            var candidates = await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem)
+                .WhereStoredSecretMatches(externalSystemToken => externalSystemToken.RefreshToken, refreshToken)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return candidates.FirstOrDefault(externalSystemToken => DatabaseMatchedStoredSecret.IsConfirmed(logger, idExternalSystem, (externalSystemToken.RefreshToken, refreshToken)));
         }
 
-        public void SaveChanges()
+        public async Task RemoveExpiredTokensAsync(Guid idExternalSystem, string issuer, DateTime now, CancellationToken cancellationToken = default)
         {
-            context.SaveChanges();
+            if (string.IsNullOrEmpty(issuer))
+                return;
+
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem && externalSystemToken.ForIssuer == issuer && externalSystemToken.ExpiresOn < now)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
         }
-        public Task SaveChangesAsync()
+
+        public async Task<bool> ApiKeyStillMatchesAsync(Guid idExternalSystem, string presentedApiKey, CancellationToken cancellationToken = default)
         {
-            return context.SaveChangesAsync();
+            var storedApiKeys = await context.ExternalSystems.AsNoTracking()
+                .Where(externalSystem => externalSystem.Id == idExternalSystem && externalSystem.IsActive
+                    && externalSystem.AuthenticationType == ExternalSystemAuthenticationType.Token)
+                .WhereStoredSecretMatches(externalSystem => externalSystem.ApiKey, presentedApiKey)
+                .Select(externalSystem => externalSystem.ApiKey)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return storedApiKeys.Exists(storedApiKey => DatabaseMatchedStoredSecret.IsConfirmed(logger, idExternalSystem, (storedApiKey, presentedApiKey)));
+        }
+
+        public async Task RemoveTokenAsync(Guid idExternalSystemToken, CancellationToken cancellationToken = default)
+        {
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.Id == idExternalSystemToken)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<bool> UpdateApiKeyAsync(Guid idExternalSystem, string currentStoredKey, string newStoredKey, CancellationToken cancellationToken = default)
+        {
+            var updatedRows = await context.ExternalSystems
+                .Where(externalSystem => externalSystem.Id == idExternalSystem && externalSystem.ApiKey == currentStoredKey)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(externalSystem => externalSystem.ApiKey, newStoredKey), cancellationToken)
+                .ConfigureAwait(false);
+            return updatedRows == 1;
+        }
+
+        public async Task RemoveAllTokensAsync(Guid idExternalSystem, CancellationToken cancellationToken = default)
+        {
+            await context.ExternalSystemTokens
+                .Where(externalSystemToken => externalSystemToken.IdExternalSystem == idExternalSystem)
+                .ExecuteDeleteAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public Task SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            return context.SaveChangesAsync(cancellationToken);
         }
     }
 }

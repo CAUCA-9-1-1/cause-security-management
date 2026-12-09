@@ -32,19 +32,19 @@ public class UserLoginSaga : Saga
     // Resend code
     // -------------------------------------------------------------------------
 
-    public async Task HandleAsync(ResendLoginCode message, IEntityAuthenticator authenticator)
+    public async Task HandleAsync(ResendLoginCode message, IEntityAuthenticator authenticator, CancellationToken cancellationToken)
     {
-        await authenticator.SendNewCodeAsync(message.CommunicationType);
+        await authenticator.SendNewCodeAsync(message.CommunicationType, cancellationToken);
     }
 
     // -------------------------------------------------------------------------
     // Verify code → completes the saga and returns the full token
     // -------------------------------------------------------------------------
 
-    public async Task<LoginResult?> HandleAsync(VerifyLoginCode message, IEntityAuthenticator authenticator)
+    public async Task<LoginResult?> HandleAsync(VerifyLoginCode message, IEntityAuthenticator authenticator, CancellationToken cancellationToken)
     {
         var result = await authenticator.ValidateMultiFactorCodeAsync(
-            new ValidationInformation { ValidationCode = message.Code });
+            new ValidationInformation { ValidationCode = message.Code }, cancellationToken);
 
         MarkCompleted();
         return result;

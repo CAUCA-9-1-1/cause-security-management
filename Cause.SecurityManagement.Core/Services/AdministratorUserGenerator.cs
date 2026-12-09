@@ -1,28 +1,27 @@
 using Cause.SecurityManagement.Models;
-using Cause.SecurityManagement.Models.Configuration;
-using Microsoft.Extensions.Options;
-using System.Linq;
+using Cause.SecurityManagement.Core.Services.Passwords;
+using Microsoft.EntityFrameworkCore;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Cause.SecurityManagement.Core.Services;
 
 public class AdministratorUserGenerator<TUser>(
     ISecurityContext<TUser> context,
-    IOptions<SecurityConfiguration> options)
+    IPasswordHashService passwordHashService)
     : IAdministratorUserGenerator
     where TUser : User, new()
 {
-    private readonly SecurityConfiguration configuration = options.Value;
-
-    public void EnsureAdminIsCreated()
+    public async Task EnsureAdminIsCreatedAsync(CancellationToken cancellationToken = default)
     {
-        if (!context.Users.Any(user => user.UserName == "admin"))
+        if (!await context.Users.AnyAsync(user => user.UserName == "admin", cancellationToken).ConfigureAwait(false))
         {
-            context.Add(GenerateAdminUser());
-            context.SaveChanges();
+            context.Add(await GenerateAdminUserAsync(cancellationToken).ConfigureAwait(false));
+            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private TUser GenerateAdminUser()
+    private async Task<TUser> GenerateAdminUserAsync(CancellationToken cancellationToken)
     {
         return new TUser
         {
@@ -32,7 +31,7 @@ public class AdministratorUserGenerator<TUser>(
             UserName = "admin",
             IsActive = true,
             PasswordMustBeResetAfterLogin = true,
-            Password = new PasswordGenerator().EncodePassword("admincauca", configuration.PackageName)
+            Password = await passwordHashService.HashAsync("admincauca", cancellationToken).ConfigureAwait(false)
         };
     }
 }

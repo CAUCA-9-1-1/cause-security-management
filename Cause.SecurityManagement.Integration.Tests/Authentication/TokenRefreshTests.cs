@@ -58,7 +58,7 @@ public class TokenRefreshTests : IntegrationTestBase
         var loginResult = await _authenticator.LoginAsync(user.UserName, builder.PlainPassword);
         CurrentUserService.UserId = loginResult!.IdUser;
 
-        var isLoggedIn = _authenticator.IsLoggedIn(loginResult!.RefreshToken);
+        var isLoggedIn = await _authenticator.IsLoggedInAsync(loginResult!.RefreshToken);
 
         isLoggedIn.Should().BeTrue();
     }
@@ -66,7 +66,7 @@ public class TokenRefreshTests : IntegrationTestBase
     [Test]
     public async Task IsLoggedIn_WithUnknownToken_ReturnsFalse()
     {
-        var isLoggedIn = _authenticator.IsLoggedIn("no-such-token");
+        var isLoggedIn = await _authenticator.IsLoggedInAsync("no-such-token");
 
         isLoggedIn.Should().BeFalse();
     }

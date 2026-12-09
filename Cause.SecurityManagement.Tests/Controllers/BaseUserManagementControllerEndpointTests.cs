@@ -15,6 +15,7 @@ using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Tests.TestHosting;
@@ -40,6 +41,7 @@ public class BaseUserManagementControllerEndpointTests
     private TestDeactivationPolicy deactivationPolicy;
     private IPasswordSetupTokenValidator tokenValidator;
     private AuthenticationRequestThrottle throttle;
+    private IPasswordRuleValidator passwordRules;
     private IHost host;
     private bool validateCurrentPasswordBeforeTest;
 
@@ -53,6 +55,7 @@ public class BaseUserManagementControllerEndpointTests
         tokenValidator = Substitute.For<IPasswordSetupTokenValidator>();
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<Microsoft.AspNetCore.Http.HttpContext>(), Arg.Any<CancellationToken>()).Returns(true);
         throttle = new AuthenticationRequestThrottle();
+        passwordRules = TestPasswordRules.Create();
         host = await CreateHostAsync();
     }
 
@@ -78,23 +81,23 @@ public class BaseUserManagementControllerEndpointTests
     public async Task UserRoute_WhenCalledWithGet_ShouldNotBeRouted()
     {
         var userId = Guid.NewGuid();
-        userService.GetUser(userId).Returns(new User { Id = userId });
+        userService.GetUserAsync(userId, Arg.Any<CancellationToken>()).Returns(new User { Id = userId });
 
         var response = await SendAsync(HttpMethod.Get, $"api/users/{userId}");
 
         response.StatusCode.Should().BeOneOf(HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed);
-        userService.DidNotReceive().GetUser(Arg.Any<Guid>());
+        await userService.DidNotReceive().GetUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task UserNameAlreadyExistRoute_WhenCalledWithPost_ShouldStillBeRouted()
     {
-        userService.UserNameAlreadyUsed(Arg.Any<User>()).Returns(true);
+        userService.UserNameAlreadyUsedAsync(Arg.Any<User>(), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/UserNameAlreadyExist", JsonContent.Create(new User()));
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
-        userService.Received(1).UserNameAlreadyUsed(Arg.Any<User>());
+        await userService.Received(1).UserNameAlreadyUsedAsync(Arg.Any<User>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -103,7 +106,7 @@ public class BaseUserManagementControllerEndpointTests
         var response = await SendAsync(HttpMethod.Post, "api/users", JsonContent.Create(new User()));
 
         response.StatusCode.Should().BeOneOf(HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed);
-        userService.DidNotReceive().UpdateUser(Arg.Any<User>());
+        await userService.DidNotReceive().UpdateUserAsync(Arg.Any<User>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -171,7 +174,7 @@ public class BaseUserManagementControllerEndpointTests
         var response = await SendAsync(HttpMethod.Delete, $"api/users/{userId}");
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-        userService.DidNotReceive().DeactivateUser(Arg.Any<Guid>());
+        await userService.DidNotReceive().DeactivateUserAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -179,12 +182,12 @@ public class BaseUserManagementControllerEndpointTests
     {
         var userId = Guid.NewGuid();
         deactivationPolicy.Allowed = true;
-        userService.DeactivateUser(userId).Returns(true);
+        userService.DeactivateUserAsync(userId, Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Delete, $"api/users/{userId}");
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        userService.Received(1).DeactivateUser(userId);
+        await userService.Received(1).DeactivateUserAsync(userId, Arg.Any<CancellationToken>());
     }
 
     [Test]
@@ -192,13 +195,13 @@ public class BaseUserManagementControllerEndpointTests
     {
         var tokenUserId = Guid.NewGuid();
         var otherUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(otherUserId, "currentPassword"), SecurityRoles.User, tokenUserId);
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>());
         await userService.DidNotReceive().ChangeOwnPasswordAsync(otherUserId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
@@ -218,20 +221,20 @@ public class BaseUserManagementControllerEndpointTests
     {
         SecurityManagementOptions.ValidateCurrentPasswordOnPasswordChange = false;
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.Empty, null), SecurityRoles.User, tokenUserId);
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "newPassword", Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task ChangePassword_WhenServiceReturnsFalse_ShouldReturnNotFound()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "wrongPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "wrongPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.Empty, "wrongPassword"), SecurityRoles.User, tokenUserId);
@@ -243,7 +246,7 @@ public class BaseUserManagementControllerEndpointTests
     public async Task ChangePassword_WhenFiveWrongCurrentPasswordsWereSent_ShouldReturnTooManyRequestsWithRetryAfter()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "wrongPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "wrongPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
         for (var attempt = 0; attempt < 5; attempt++)
             await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.Empty, "wrongPassword"), SecurityRoles.User, tokenUserId);
 
@@ -262,8 +265,8 @@ public class BaseUserManagementControllerEndpointTests
         var body = JsonContent.Create(new UserPassword
         {
             CurrentPassword = "currentPassword",
-            Password = "newPassword",
-            PasswordConfirmation = "otherPassword",
+            Password = "Valid-Passw0rd-1",
+            PasswordConfirmation = "Other-Passw0rd-2",
         });
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password", body, SecurityRoles.User, Guid.NewGuid());
@@ -276,13 +279,13 @@ public class BaseUserManagementControllerEndpointTests
     public async Task ChangePassword_WhenRecoveryCallerOmitsCurrentPassword_ShouldChangePasswordOfTokenUser()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangePasswordFromRecoveryAsync(tokenUserId, "newPassword", Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangePasswordFromRecoveryAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.NewGuid(), null), SecurityRoles.UserRecovery, tokenUserId);
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangePasswordFromRecoveryAsync(tokenUserId, "newPassword", Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangePasswordFromRecoveryAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Any<CancellationToken>());
         await userService.DidNotReceive().ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
@@ -315,7 +318,7 @@ public class BaseUserManagementControllerEndpointTests
     {
         tokenValidator.TryConsumePresentedTokenAsync(Arg.Any<Microsoft.AspNetCore.Http.HttpContext>(), Arg.Any<CancellationToken>()).Returns(false);
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.NewGuid(), "currentPassword"), SecurityRoles.User, tokenUserId);
@@ -327,39 +330,39 @@ public class BaseUserManagementControllerEndpointTests
     public async Task ChangePassword_WhenRegularUserPresentsBearerToken_ShouldPassItToTheServiceToKeepTheSession()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", "someAccessToken", Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", "someAccessToken", Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.NewGuid(), "currentPassword"), SecurityRoles.User, tokenUserId, "someAccessToken");
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", "someAccessToken", Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", "someAccessToken", Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task ChangePassword_WhenRegularUserPresentsNoBearerToken_ShouldPassNoTokenToTheService()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", Arg.Is<string>(value => value == null), Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", Arg.Is<string>(value => value == null), Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.NewGuid(), "currentPassword"), SecurityRoles.User, tokenUserId);
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "newPassword", "currentPassword", Arg.Is<string>(value => value == null), Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, "Valid-Passw0rd-1", "currentPassword", Arg.Is<string>(value => value == null), Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task ChangePassword_WhenRecoveryCallerPresentsBearerToken_ShouldNotKeepAnySession()
     {
         var tokenUserId = Guid.NewGuid();
-        userService.ChangePasswordFromRecoveryAsync(tokenUserId, "newPassword", Arg.Any<CancellationToken>()).Returns(true);
+        userService.ChangePasswordFromRecoveryAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Any<CancellationToken>()).Returns(true);
 
         var response = await SendAsync(HttpMethod.Post, "api/users/password",
             CreatePasswordBody(Guid.NewGuid(), null), SecurityRoles.UserRecovery, tokenUserId, "someRecoveryToken");
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await userService.Received(1).ChangePasswordFromRecoveryAsync(tokenUserId, "newPassword", Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangePasswordFromRecoveryAsync(tokenUserId, "Valid-Passw0rd-1", Arg.Any<CancellationToken>());
         await userService.DidNotReceive().ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
@@ -403,14 +406,97 @@ public class BaseUserManagementControllerEndpointTests
         await userService.DidNotReceive().ChangePasswordFromRecoveryAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
+    [Test]
+    public async Task ChangePassword_WhenNewPasswordBreaksTheRules_ShouldAnswerTheUnmetRulesWithoutCallingTheService()
+    {
+        var response = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), "currentPassword", "abc"), SecurityRoles.User, Guid.NewGuid());
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        problem.Errors["Password"].Should().BeEquivalentTo("password.minimumLength", "password.digit", "password.uppercase", "password.specialCharacter");
+        await userService.DidNotReceive().ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ChangePassword_WhenNewPasswordBreaksTheRulesManyTimes_ShouldNotCountAsWrongCurrentPasswords()
+    {
+        var tokenUserId = Guid.NewGuid();
+        userService.ChangeOwnPasswordAsync(tokenUserId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            var weakResponse = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), "currentPassword", "abc"), SecurityRoles.User, tokenUserId);
+            weakResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+
+        var response = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), "wrongPassword"), SecurityRoles.User, tokenUserId);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        await userService.Received(1).ChangeOwnPasswordAsync(tokenUserId, Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ChangePassword_WhenRecoveryCallerNewPasswordBreaksTheRules_ShouldNotConsumeTheTokenNorCallTheService()
+    {
+        var response = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), null, "abc"), SecurityRoles.UserRecovery, Guid.NewGuid());
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        problem.Errors["Password"].Should().HaveCount(4);
+        await tokenValidator.DidNotReceive().TryConsumePresentedTokenAsync(Arg.Any<Microsoft.AspNetCore.Http.HttpContext>(), Arg.Any<CancellationToken>());
+        await userService.DidNotReceive().ChangePasswordFromRecoveryAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ChangePassword_WhenRulesAreDisabled_ShouldAcceptAWeakPassword()
+    {
+        await RestartHostWithAsync(TestPasswordRules.Create(options => options.IsEnabled = false));
+        var tokenUserId = Guid.NewGuid();
+        userService.ChangeOwnPasswordAsync(tokenUserId, "abc", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        var response = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), "currentPassword", "abc"), SecurityRoles.User, tokenUserId);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    [Test]
+    public async Task ChangePassword_WhenTheMinimumLengthIsRelaxed_ShouldAcceptAShorterPassword()
+    {
+        await RestartHostWithAsync(TestPasswordRules.Create(options => options.MinimumLength = 8));
+        var tokenUserId = Guid.NewGuid();
+        userService.ChangeOwnPasswordAsync(tokenUserId, "Abcd-123", "currentPassword", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
+
+        var response = await SendAsync(HttpMethod.Post, "api/users/password", CreatePasswordBody(Guid.NewGuid(), "currentPassword", "Abcd-123"), SecurityRoles.User, tokenUserId);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    private async Task RestartHostWithAsync(IPasswordRuleValidator rules)
+    {
+        await host.StopAsync();
+        host.Dispose();
+        passwordRules = rules;
+        host = await CreateHostAsync();
+    }
+
+    private static JsonContent CreatePasswordBody(Guid bodyUserId, string currentPassword, string newPassword)
+    {
+        return JsonContent.Create(new UserPassword
+        {
+            Id = bodyUserId,
+            CurrentPassword = currentPassword,
+            Password = newPassword,
+            PasswordConfirmation = newPassword,
+        });
+    }
+
     private static JsonContent CreatePasswordBody(Guid bodyUserId, string currentPassword)
     {
         return JsonContent.Create(new UserPassword
         {
             Id = bodyUserId,
             CurrentPassword = currentPassword,
-            Password = "newPassword",
-            PasswordConfirmation = "newPassword",
+            Password = "Valid-Passw0rd-1",
+            PasswordConfirmation = "Valid-Passw0rd-1",
         });
     }
 
@@ -442,6 +528,7 @@ public class BaseUserManagementControllerEndpointTests
                 services.AddSingleton(deactivationPolicy);
                 services.AddSingleton(tokenValidator);
                 services.AddSingleton(throttle);
+                services.AddSingleton(passwordRules);
                 services.AddSingleton(Substitute.For<IUserPermissionRepository>());
                 services.AddHttpContextAccessor();
                 services.AddScoped<ICurrentUserService, CurrentUserService>();

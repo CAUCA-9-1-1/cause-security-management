@@ -13,6 +13,13 @@ namespace Cause.SecurityManagement.Core.Repositories
         Task<List<AuthenticationUserPermission>> GetUserPermissionsAsync(Guid userId);
         List<UserPermission> GetForUser(Guid userId);
         /// <summary>
+        /// Returns every permission given directly to the user, whether the user is active or not. It is used to
+        /// reconcile the assignments when a user is saved. The default implementation returns
+        /// <see cref="GetForUser"/>.
+        /// </summary>
+        /// <param name="userId">The user.</param>
+        List<UserPermission> GetAssignedToUser(Guid userId) => GetForUser(userId);
+        /// <summary>
         /// Returns the user's own permission tags and whether each is allowed.
         /// The default implementation performs a blocking synchronous query; implementors
         /// should override it with a genuinely asynchronous one.

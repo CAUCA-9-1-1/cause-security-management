@@ -17,11 +17,12 @@ public class VerifyValidationCodeEndpoint
     [Authorize(Roles = SecurityRoles.UserLoginWithMultiFactor)]
     public static async Task<IResult> HandleAsync(
         ValidationInformation body,
-        IEntityAuthenticator authenticator)
+        IEntityAuthenticator authenticator,
+        CancellationToken cancellationToken)
     {
         try
         {
-            var result = await authenticator.ValidateMultiFactorCodeAsync(body);
+            var result = await authenticator.ValidateMultiFactorCodeAsync(body, cancellationToken);
             return Results.Ok(result);
         }
         catch (InvalidValidationCodeException exception)

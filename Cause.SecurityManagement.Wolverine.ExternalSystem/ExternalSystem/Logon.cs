@@ -15,17 +15,17 @@ public class ExternalSystemLogonEndpoint
 {
     [WolverinePost("/api/ExternalSystemAuthentication/Logon")]
     [AllowAnonymous]
-    public static IResult Handle(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc)
-        => Logon(body, svc);
+    public static Task<IResult> HandleAsync(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc, CancellationToken cancellationToken)
+        => LogonAsync(body, svc, cancellationToken);
 
     [WolverinePost("/api/Authentication/LogonForExternalSystem")]
     [AllowAnonymous]
-    public static IResult HandleLegacy(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc)
-        => Logon(body, svc);
+    public static Task<IResult> HandleLegacyAsync(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc, CancellationToken cancellationToken)
+        => LogonAsync(body, svc, cancellationToken);
 
-    private static IResult Logon(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc)
+    private static async Task<IResult> LogonAsync(ExternalSystemLoginInformations body, IExternalSystemAuthenticationService svc, CancellationToken cancellationToken)
     {
-        var (token, system) = svc.Login(body?.Apikey);
+        var (token, system) = await svc.LoginAsync(body?.Apikey, cancellationToken);
         if (system is null || token is null) return Results.Unauthorized();
         return Results.Ok(new LoginResult
         {

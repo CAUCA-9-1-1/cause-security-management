@@ -20,7 +20,8 @@ public class ValidateRecoverAccountEndpoint
     public static async Task<IResult> HandleAsync(
         AccountRecoveryValidationRequest body,
         IEntityAuthenticator authenticator,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
     {
         var throttle = httpContext.GetAuthenticationRequestThrottle();
         var decision = throttle.TryValidateAccountRecovery(body?.Email);
@@ -29,7 +30,7 @@ public class ValidateRecoverAccountEndpoint
         if (string.IsNullOrWhiteSpace(body?.Email))
             return Results.BadRequest();
 
-        var result = await authenticator.ValidateAccountRecoveryAsync(body.Email, body.ValidationCode);
+        var result = await authenticator.ValidateAccountRecoveryAsync(body.Email, body.ValidationCode, cancellationToken);
         if (result is null)
         {
             throttle.RecordFailedAccountRecoveryValidation();

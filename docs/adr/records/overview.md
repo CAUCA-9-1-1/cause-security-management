@@ -27,6 +27,7 @@ This index tracks Architecture Decision Records (ADRs) stored in this folder.
 | Emit One Authorization Rejection Log Per 401 | accepted | [2026-09-14-single-authorization-rejection-log-per-401.md](2026-09-14-single-authorization-rejection-log-per-401.md) |
 | Multi-Target net10.0 And net11.0 With Central Package Management | accepted | [2026-11-23-multi-target-frameworks-and-central-package-management.md](2026-11-23-multi-target-frameworks-and-central-package-management.md) |
 | Host-Owned Authorization Hooks On Management Endpoints | accepted | [2026-11-26-host-owned-authorization-hooks-on-management-endpoints.md](2026-11-26-host-owned-authorization-hooks-on-management-endpoints.md) |
+| Stored Secret Formats And Upgrade Date | accepted | [2026-12-03-stored-secret-formats-and-upgrade-date.md](2026-12-03-stored-secret-formats-and-upgrade-date.md) |
 
 ## Review Protocol
 

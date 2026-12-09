@@ -8,10 +8,11 @@ namespace Cause.SecurityManagement.Wolverine.Features.Authentication;
 public class GetAuthenticationStateEndpoint
 {
     [WolverinePost("/api/Authentication/State")]
-    public static IResult Handle(
+    public static async Task<IResult> HandleAsync(
         AuthenticationStateRequest body,
-        IEntityAuthenticator authenticator)
+        IEntityAuthenticator authenticator,
+        CancellationToken cancellationToken)
     {
-        return Results.Ok(authenticator.IsLoggedIn(body.RefreshToken));
+        return Results.Ok(await authenticator.IsLoggedInAsync(body.RefreshToken, cancellationToken));
     }
 }

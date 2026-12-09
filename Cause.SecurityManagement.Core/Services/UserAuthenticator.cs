@@ -2,6 +2,7 @@ using Cause.SecurityManagement.Core.Authentication.MultiFactor;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.Configuration;
 using Cause.SecurityManagement.Core.Repositories;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Microsoft.Extensions.Options;
 using System;
 using System.Threading;
@@ -18,9 +19,11 @@ public class UserAuthenticator<TUser>(
     ITokenGenerator generator,
     IUserTokenGenerator userTokenGenerator,
     IOptions<SecurityConfiguration> configuration,
+    IPasswordHashService passwordHashService,
+    IPasswordRuleValidator passwordRuleValidator,
     IEmailForUserModificationSender emailSender = null,
     ILogger<UserAuthenticator<TUser>> logger = null)
-    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, configuration), IUserAuthenticator
+    : BaseAuthenticator<TUser, UserToken> (currentUserService, userRepository, multiFactorHandler, userTokenGenerator, passwordHashService, passwordRuleValidator, logger), IUserAuthenticator
     where TUser : User, new()
 {
     private readonly SecurityConfiguration configuration = configuration.Value;
@@ -42,9 +45,8 @@ public class UserAuthenticator<TUser>(
         return Task.CompletedTask;
     }
 
-    protected override bool HasRequiredPermissionToLogIn(TUser entity)
+    protected override Task<bool> HasRequiredPermissionToLogInAsync(TUser entity, CancellationToken cancellationToken)
     {
-        return string.IsNullOrWhiteSpace(configuration.RequiredPermissionForLogin)
-               || userPermissions.HasPermission(entity.Id, configuration.RequiredPermissionForLogin);
+        return userPermissions.IsHeldByAsync(entity.Id, configuration, cancellationToken);
     }
 }

@@ -31,9 +31,9 @@ public class RefreshEndpointTests
     [Test]
     public async Task WithValidTokens_WhenRefreshing_ShouldReturnNewAccessToken()
     {
-        tokenRefresher.GetNewAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken).Returns("newToken");
+        tokenRefresher.GetNewAccessTokenAsync(tokens.AccessToken, tokens.RefreshToken, Arg.Any<CancellationToken>()).Returns("newToken");
 
-        var result = await RefreshEndpoint.HandleAsync(tokens, httpContext, tokenRefresher, logger);
+        var result = await RefreshEndpoint.HandleAsync(tokens, httpContext, tokenRefresher, logger, CancellationToken.None);
 
         result.Should().BeAssignableTo<Microsoft.AspNetCore.Http.IStatusCodeHttpResult>()
             .Which.StatusCode.Should().Be(200);
@@ -53,9 +53,9 @@ public class RefreshEndpointTests
     [TestCaseSource(nameof(RefreshExceptions))]
     public async Task WithException_WhenRefreshing_ShouldReturnUnauthorizedAndSetHeader(Exception ex, string expectedHeader)
     {
-        tokenRefresher.GetNewAccessTokenAsync(Arg.Any<string>(), Arg.Any<string>()).ThrowsAsync(ex);
+        tokenRefresher.GetNewAccessTokenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(ex);
 
-        var result = await RefreshEndpoint.HandleAsync(tokens, httpContext, tokenRefresher, logger);
+        var result = await RefreshEndpoint.HandleAsync(tokens, httpContext, tokenRefresher, logger, CancellationToken.None);
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.UnauthorizedHttpResult>();
         httpContext.Response.Headers.ContainsKey(expectedHeader).Should().BeTrue();

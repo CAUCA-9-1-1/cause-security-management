@@ -53,15 +53,28 @@ namespace Cause.SecurityManagement.Core.Repositories
         public List<UserPermission> GetForUser(Guid userId)
         {
             return context.UserPermissions.AsNoTracking()
+                .Where(uc => uc.IdUser == userId && context.Users.Any(user => user.Id == userId && user.IsActive))
+                .Include(uc => uc.Permission)
+                .ToList();
+        }
+
+        public List<UserPermission> GetAssignedToUser(Guid userId)
+        {
+            return context.UserPermissions.AsNoTracking()
                 .Where(uc => uc.IdUser == userId)
                 .Include(uc => uc.Permission)
                 .ToList();
         }
 
+        /// <summary>
+        /// The permissions given directly to the user; none when the user is inactive or unknown.
+        /// </summary>
+        /// <param name="userId">The user.</param>
+        /// <param name="cancellationToken">Cancels the query.</param>
         public Task<List<UserMergedPermission>> GetForUserAsync(Guid userId, CancellationToken cancellationToken)
         {
             return context.UserPermissions.AsNoTracking()
-                .Where(userPermission => userPermission.IdUser == userId)
+                .Where(userPermission => userPermission.IdUser == userId && context.Users.Any(user => user.Id == userId && user.IsActive))
                 .Select(userPermission => new UserMergedPermission { Access = userPermission.IsAllowed, FeatureName = userPermission.Permission.Tag })
                 .ToListAsync(cancellationToken);
         }

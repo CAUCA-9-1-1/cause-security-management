@@ -10,17 +10,20 @@ using Cause.SecurityManagement.Controllers;
 using Cause.SecurityManagement.Core.Repositories;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Tests.TestHosting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using NUnit.Framework;
 
 namespace Cause.SecurityManagement.Tests.Controllers;
@@ -61,16 +64,16 @@ public class PasswordSetupEndpointTests
     [TestCase(SecurityRoles.UserRecovery)]
     public async Task TemporaryRole_WhenSettingPassword_ShouldReturnNoContent(string role)
     {
-        var response = await SendAsync(role, "newPassword");
+        var response = await SendAsync(role, TestPasswordRules.CompliantPassword);
 
         response.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        await authenticator.Received(1).ChangePasswordAsync("newPassword", Arg.Any<CancellationToken>());
+        await authenticator.Received(1).ChangePasswordAsync(TestPasswordRules.CompliantPassword, Arg.Any<CancellationToken>());
     }
 
     [Test]
     public async Task RegularUser_WhenSettingPassword_ShouldReturnForbiddenWithoutChangingPassword()
     {
-        var response = await SendAsync(SecurityRoles.User, "newPassword");
+        var response = await SendAsync(SecurityRoles.User, TestPasswordRules.CompliantPassword);
 
         response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -79,7 +82,7 @@ public class PasswordSetupEndpointTests
     [Test]
     public async Task NoToken_WhenSettingPassword_ShouldReturnUnauthorized()
     {
-        var response = await SendAsync(null, "newPassword");
+        var response = await SendAsync(null, TestPasswordRules.CompliantPassword);
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
@@ -101,7 +104,7 @@ public class PasswordSetupEndpointTests
     {
         authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
 
-        var response = await SendAsync(SecurityRoles.UserPasswordSetup, "newPassword");
+        var response = await SendAsync(SecurityRoles.UserPasswordSetup, TestPasswordRules.CompliantPassword);
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
@@ -109,8 +112,8 @@ public class PasswordSetupEndpointTests
     [Test]
     public async Task TokenUsedOnce_WhenSettingPasswordAgainWithTheSameToken_ShouldReturnUnauthorized()
     {
-        var firstResponse = await SendAsync(SecurityRoles.UserPasswordSetup, "newPassword");
-        var secondResponse = await SendAsync(SecurityRoles.UserPasswordSetup, "anotherPassword");
+        var firstResponse = await SendAsync(SecurityRoles.UserPasswordSetup, TestPasswordRules.CompliantPassword);
+        var secondResponse = await SendAsync(SecurityRoles.UserPasswordSetup, "Another-Passw0rd-2");
 
         firstResponse.StatusCode.Should().Be(HttpStatusCode.NoContent);
         secondResponse.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
@@ -122,10 +125,44 @@ public class PasswordSetupEndpointTests
     {
         storedTemporaryTokens.Clear();
 
-        var response = await SendAsync(SecurityRoles.UserRecovery, "newPassword");
+        var response = await SendAsync(SecurityRoles.UserRecovery, TestPasswordRules.CompliantPassword);
 
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+    [Test]
+    public async Task WeakPassword_WhenSettingPassword_ShouldAnswerTheUnmetRulesWithoutConsumingTheTokenThenAcceptACompliantOne()
+    {
+        var weakResponse = await SendAsync(SecurityRoles.UserPasswordSetup, "abc");
+        var problem = await weakResponse.Content.ReadFromJsonAsync<ValidationProblemDetails>();
+        var compliantResponse = await SendAsync(SecurityRoles.UserPasswordSetup, TestPasswordRules.CompliantPassword);
+
+        weakResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        problem.Errors["NewPassword"].Should().BeEquivalentTo("password.minimumLength", "password.digit", "password.uppercase", "password.specialCharacter");
+        compliantResponse.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        await authenticator.Received(1).ChangePasswordAsync(TestPasswordRules.CompliantPassword, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task WeakPassword_WhenSettingPasswordWithRecoveryRole_ShouldKeepTheTokenStored()
+    {
+        var response = await SendAsync(SecurityRoles.UserRecovery, "abc");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        storedTemporaryTokens.Should().Contain(SomeBearerToken);
+        await authenticator.DidNotReceive().ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenSettingPassword_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        authenticator.ChangePasswordAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).ThrowsAsync(new PasswordHashingBusyException());
+
+        var response = await SendAsync(SecurityRoles.UserPasswordSetup, TestPasswordRules.CompliantPassword);
+
+        response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+        response.Headers.RetryAfter.Delta.Should().Be(TimeSpan.FromSeconds(5));
     }
 
     private async Task<HttpResponseMessage> SendAsync(string role, string newPassword)
@@ -157,6 +194,7 @@ public class PasswordSetupEndpointTests
                 services.AddSingleton(authenticator);
                 services.AddSingleton(currentUserService);
                 services.AddSingleton(userRepository);
+                services.AddSingleton(TestPasswordRules.Create());
                 services.AddSingleton<IPasswordSetupTokenValidator, PasswordSetupTokenValidator<User>>();
                 services.AddSingleton(Substitute.For<IUserTokenRefresher>());
                 services.AddSingleton(Substitute.For<IMobileVersionValidator>());

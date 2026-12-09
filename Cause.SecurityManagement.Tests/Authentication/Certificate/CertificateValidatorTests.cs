@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Core.Authentication.Certificate;
 using Cause.SecurityManagement.Core.Authentication.Exceptions;
@@ -100,6 +101,86 @@ public class CertificateValidatorTests
 
         action.Should()
             .NotThrow<CertificateNotValidException>();
+    }
+
+    [Test]
+    public void WithIssuerDifferingOnlyByCase_WhenValidated_ShouldThrowsException()
+    {
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Append("ssl-client-verify", "SUCCESS");
+        httpContext.Request.Headers.Append("ssl-client-issuer-dn", "test,o=cauca");
+        httpContext.Request.Headers.Append("ssl-client-subject-dn", "CN=a");
+
+        var action = () => certificateValidator.ValidateCertificate(httpContext.Request.Headers);
+
+        action.Should().Throw<CertificateNotValidException>();
+    }
+
+    [Test]
+    public void WithIssuerEndingWithAllowedSuffix_WhenValidated_ShouldNotThrow()
+    {
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Headers.Append("ssl-client-verify", "SUCCESS");
+        httpContext.Request.Headers.Append("ssl-client-issuer-dn", "CN=Some Authority,O=CAUCA");
+        httpContext.Request.Headers.Append("ssl-client-subject-dn", "CN=a");
+
+        var action = () => certificateValidator.ValidateCertificate(httpContext.Request.Headers);
+
+        action.Should().NotThrow();
+    }
+
+    [TestCase("test,O=CAUCA", true)]
+    [TestCase("test,o=cauca", false)]
+    [TestCase("test,O=CAUCA ", false)]
+    [TestCase("test,0=CAUCA", false)]
+    public void UnderTurkishCulture_WhenValidated_ShouldBehaveLikeInvariantCulture(string issuerDn, bool expectedValid)
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
+        try
+        {
+            var configuration = new SecurityConfiguration { CertificateIssuers = ["O=CAUCA", "O=ISTANBUL", "O=İ"] };
+            var validator = CreateValidator(configuration, out _);
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Headers.Append("ssl-client-verify", "SUCCESS");
+            httpContext.Request.Headers.Append("ssl-client-issuer-dn", issuerDn);
+            httpContext.Request.Headers.Append("ssl-client-subject-dn", "CN=a");
+
+            var action = () => validator.ValidateCertificate(httpContext.Request.Headers);
+
+            if (expectedValid)
+                action.Should().NotThrow();
+            else
+                action.Should().Throw<CertificateNotValidException>();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    [Test]
+    public void UnderTurkishCulture_WithDottedAndDotlessIVariants_ShouldNotMatchLoosely()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
+        try
+        {
+            var configuration = new SecurityConfiguration { CertificateIssuers = ["O=ISTANBUL"] };
+            var validator = CreateValidator(configuration, out _);
+            var httpContext = new DefaultHttpContext();
+            httpContext.Request.Headers.Append("ssl-client-verify", "SUCCESS");
+            httpContext.Request.Headers.Append("ssl-client-issuer-dn", "test,O=ıSTANBUL");
+            httpContext.Request.Headers.Append("ssl-client-subject-dn", "CN=a");
+
+            var action = () => validator.ValidateCertificate(httpContext.Request.Headers);
+
+            action.Should().Throw<CertificateNotValidException>();
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
     }
 
     [Test]

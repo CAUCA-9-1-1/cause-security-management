@@ -19,7 +19,8 @@ public class RecoverAccountEndpoint
     public static async Task<IResult> HandleAsync(
         AccountRecoveryRequest body,
         IEntityAuthenticator authenticator,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
     {
         var decision = httpContext.GetAuthenticationRequestThrottle().TryStartAccountRecovery(body?.Email);
         if (!decision.IsAllowed)
@@ -27,7 +28,7 @@ public class RecoverAccountEndpoint
         if (string.IsNullOrWhiteSpace(body?.Email))
             return Results.NoContent();
 
-        await authenticator.RecoverAccountAsync(body.Email);
+        await authenticator.RecoverAccountAsync(body.Email, cancellationToken);
         return Results.NoContent();
     }
 }

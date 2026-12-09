@@ -39,6 +39,12 @@ namespace Cause.SecurityManagement.Tests.Services
         }
 
         [Test]
+        public void DefaultAccessTokenLifetime_ShouldBeFifteenMinutes()
+        {
+            generator.DefaultAccessTokenLifetimeInMinutes.Should().Be(15);
+        }
+
+        [Test]
         public void GetRefreshTokenLifeTimeInMinute_ShouldReturnValueFromOptionWhenItIsSet()
         {
             configuration.RefreshTokenLifeTimeInMinutes = 33;

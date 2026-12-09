@@ -2,11 +2,13 @@ using System;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Security.Claims;
+using System.Threading.Tasks;
 using System.Threading;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Core;
 using Cause.SecurityManagement.Core.Authentication.Throttling;
 using Cause.SecurityManagement.Core.Services;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Cause.SecurityManagement.Models.DataTransferObjects;
 using Cause.SecurityManagement.Tests.TestHosting;
@@ -58,42 +60,42 @@ public class UserManagementControllerPasswordThrottlingTests
     }
 
     [Test]
-    public void FiveWrongCurrentPasswords_WhenTryingAgainImmediately_ShouldAnswerTooManyRequestsWithoutCallingService()
+    public async Task FiveWrongCurrentPasswords_WhenTryingAgainImmediately_ShouldAnswerTooManyRequestsWithoutCallingService()
     {
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         timeProvider.Advance(TimeSpan.FromSeconds(10));
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(RightPassword));
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
 
         ShouldBeTooManyRequests(result, "20");
-        userService.ReceivedWithAnyArgs(5).ChangeOwnPasswordAsync(default, default, default, default, default);
+        await userService.ReceivedWithAnyArgs(5).ChangeOwnPasswordAsync(default, default, default, default, default);
     }
 
     [Test]
-    public void FourWrongCurrentPasswords_WhenTryingAgainImmediately_ShouldCallService()
+    public async Task FourWrongCurrentPasswords_WhenTryingAgainImmediately_ShouldCallService()
     {
-        FailCurrentPasswordChecks(someUserId, 4);
+        await FailCurrentPasswordChecksAsync(someUserId, 4);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [Test]
-    public void SlowedDownPasswordChange_WhenEachOpeningIsUsed_ShouldDoubleTheWaitUpToFiveMinutes()
+    public async Task SlowedDownPasswordChange_WhenEachOpeningIsUsed_ShouldDoubleTheWaitUpToFiveMinutes()
     {
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         var observedWaits = new string[6];
         var waitBeforeOpening = TimeSpan.FromSeconds(30);
 
         for (var opening = 0; opening < observedWaits.Length; opening++)
         {
             timeProvider.Advance(waitBeforeOpening);
-            FailCurrentPasswordChecks(someUserId, 1);
+            await FailCurrentPasswordChecksAsync(someUserId, 1);
             UseNewRequest(someUserId);
-            controller.ChangePassword(CreateBody(WrongPassword));
+            await controller.ChangePassword(CreateBody(WrongPassword));
             observedWaits[opening] = controller.Response.Headers.RetryAfter.ToString();
             waitBeforeOpening = TimeSpan.FromSeconds(int.Parse(observedWaits[opening]));
         }
@@ -102,36 +104,36 @@ public class UserManagementControllerPasswordThrottlingTests
     }
 
     [Test]
-    public void SlowedDownPasswordChange_WhenThirtySecondsHavePassed_ShouldAcceptOneAttemptThenAnswerTooManyRequests()
+    public async Task SlowedDownPasswordChange_WhenThirtySecondsHavePassed_ShouldAcceptOneAttemptThenAnswerTooManyRequests()
     {
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         timeProvider.Advance(TimeSpan.FromSeconds(30));
         UseNewRequest(someUserId);
 
-        var acceptedResult = controller.ChangePassword(CreateBody(WrongPassword));
+        var acceptedResult = await controller.ChangePassword(CreateBody(WrongPassword));
         UseNewRequest(someUserId);
-        var refusedResult = controller.ChangePassword(CreateBody(RightPassword));
+        var refusedResult = await controller.ChangePassword(CreateBody(RightPassword));
 
         acceptedResult.Should().BeOfType<NotFoundResult>();
         ShouldBeTooManyRequests(refusedResult, "60");
-        userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
+        await userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
     }
 
     [Test]
-    public void FiveWrongCurrentPasswords_WhenAnotherUserChangesPassword_ShouldCallService()
+    public async Task FiveWrongCurrentPasswords_WhenAnotherUserChangesPassword_ShouldCallService()
     {
         var anotherUserId = Guid.NewGuid();
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         UseNewRequest(anotherUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
-        userService.Received(1).ChangeOwnPasswordAsync(anotherUserId, Arg.Any<string>(), WrongPassword, Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await userService.Received(1).ChangeOwnPasswordAsync(anotherUserId, Arg.Any<string>(), WrongPassword, Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Test]
-    public void FiveFailedLogonsOfTheUser_WhenChangingPassword_ShouldCallService()
+    public async Task FiveFailedLogonsOfTheUser_WhenChangingPassword_ShouldCallService()
     {
         var clientAddress = IPAddress.Parse("192.0.2.10");
         for (var failure = 0; failure < 5; failure++)
@@ -141,15 +143,15 @@ public class UserManagementControllerPasswordThrottlingTests
         }
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [Test]
-    public void FiveWrongCurrentPasswords_WhenTheUserLogsOn_ShouldNotBeSlowedDown()
+    public async Task FiveWrongCurrentPasswords_WhenTheUserLogsOn_ShouldNotBeSlowedDown()
     {
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
 
         var decision = throttle.TryBeginLogon(someUserId.ToString("N"), IPAddress.Parse("192.0.2.10"));
 
@@ -157,57 +159,57 @@ public class UserManagementControllerPasswordThrottlingTests
     }
 
     [Test]
-    public void FourWrongCurrentPasswordsThenSuccess_WhenFailingTwiceMore_ShouldStillCallService()
+    public async Task FourWrongCurrentPasswordsThenSuccess_WhenFailingTwiceMore_ShouldStillCallService()
     {
-        FailCurrentPasswordChecks(someUserId, 4);
+        await FailCurrentPasswordChecksAsync(someUserId, 4);
         UseNewRequest(someUserId);
-        controller.ChangePassword(CreateBody(RightPassword));
-        FailCurrentPasswordChecks(someUserId, 2);
+        await controller.ChangePassword(CreateBody(RightPassword));
+        await FailCurrentPasswordChecksAsync(someUserId, 2);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [Test]
-    public void FourWrongCurrentPasswords_WhenFifteenMinutesPassBeforeTheNextFailures_ShouldStillCallService()
+    public async Task FourWrongCurrentPasswords_WhenFifteenMinutesPassBeforeTheNextFailures_ShouldStillCallService()
     {
-        FailCurrentPasswordChecks(someUserId, 4);
+        await FailCurrentPasswordChecksAsync(someUserId, 4);
         timeProvider.Advance(TimeSpan.FromMinutes(15));
-        FailCurrentPasswordChecks(someUserId, 4);
+        await FailCurrentPasswordChecksAsync(someUserId, 4);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [Test]
-    public void ThrottlingDisabled_WhenFailingSixTimes_ShouldCallServiceEveryTime()
+    public async Task ThrottlingDisabled_WhenFailingSixTimes_ShouldCallServiceEveryTime()
     {
         new SecurityManagementOptions().DisableAuthenticationThrottling();
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
-        userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
+        await userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
         throttleLogger.Warnings.Should().BeEmpty();
     }
 
     [Test]
-    public void FiveWrongCurrentPasswords_WhenTheSlowdownStarts_ShouldWarnOnceWithTheUserIdOnly()
+    public async Task FiveWrongCurrentPasswords_WhenTheSlowdownStarts_ShouldWarnOnceWithTheUserIdOnly()
     {
-        FailCurrentPasswordChecks(someUserId, 7);
+        await FailCurrentPasswordChecksAsync(someUserId, 7);
 
         throttleLogger.Warnings.Should().ContainSingle()
             .Which.Should().Contain("slowed down").And.Contain(someUserId.ToString()).And.NotContain(WrongPassword);
     }
 
     [Test]
-    public void FiveChecksThatThrow_WhenChangingWithTheRightPassword_ShouldCallService()
+    public async Task FiveChecksThatThrow_WhenChangingWithTheRightPassword_ShouldCallService()
     {
         userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), WrongPassword, Arg.Any<string>(), Arg.Any<CancellationToken>())
             .ThrowsAsync(new InvalidOperationException("unavailable"));
@@ -215,82 +217,108 @@ public class UserManagementControllerPasswordThrottlingTests
         {
             UseNewRequest(someUserId);
             var failingChange = () => controller.ChangePassword(CreateBody(WrongPassword));
-            failingChange.Should().Throw<InvalidOperationException>();
+            await failingChange.Should().ThrowAsync<InvalidOperationException>();
         }
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(RightPassword));
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
 
         result.Should().BeOfType<NoContentResult>();
     }
 
     [Test]
-    public void MissingCurrentPassword_WhenRefused_ShouldAnswerBadRequestWithoutConsumingTheLimit()
+    public async Task MissingCurrentPassword_WhenRefused_ShouldAnswerBadRequestWithoutConsumingTheLimit()
     {
         for (var attempt = 0; attempt < 6; attempt++)
         {
             UseNewRequest(someUserId);
-            controller.ChangePassword(CreateBody(null)).Should().BeOfType<BadRequestObjectResult>();
+            (await controller.ChangePassword(CreateBody(null))).Should().BeOfType<BadRequestObjectResult>();
         }
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         result.Should().BeOfType<NotFoundResult>();
     }
 
     [Test]
-    public void MissingCurrentPassword_WhenAcceptedAndServiceFailsSixTimes_ShouldNeverAnswerTooManyRequests()
+    public async Task MissingCurrentPassword_WhenAcceptedAndServiceFailsSixTimes_ShouldNeverAnswerTooManyRequests()
     {
         new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
         userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(false);
         for (var attempt = 0; attempt < 5; attempt++)
         {
             UseNewRequest(someUserId);
-            controller.ChangePassword(CreateBody(null));
+            await controller.ChangePassword(CreateBody(null));
         }
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(null));
+        var result = await controller.ChangePassword(CreateBody(null));
 
         result.Should().BeOfType<NotFoundResult>();
-        userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
+        await userService.ReceivedWithAnyArgs(6).ChangeOwnPasswordAsync(default, default, default, default, default);
     }
 
     [Test]
-    public void WrongCurrentPassword_WhenMissingValuesAreAccepted_ShouldStillCountTowardTheLimit()
+    public async Task WrongCurrentPassword_WhenMissingValuesAreAccepted_ShouldStillCountTowardTheLimit()
     {
         new SecurityManagementOptions().DisableCurrentPasswordValidationOnPasswordChange();
-        FailCurrentPasswordChecks(someUserId, 5);
+        await FailCurrentPasswordChecksAsync(someUserId, 5);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(WrongPassword));
+        var result = await controller.ChangePassword(CreateBody(WrongPassword));
 
         ShouldBeTooManyRequests(result, "30");
     }
 
     [Test]
-    public void MissingCurrentPassword_WhenBeforeTheAcceptanceDate_ShouldCallService()
+    public async Task MissingCurrentPassword_WhenBeforeTheAcceptanceDate_ShouldCallService()
     {
         new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(1));
         userService.ChangeOwnPasswordAsync(someUserId, Arg.Any<string>(), Arg.Is<string>(value => value == null), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(true);
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(null));
+        var result = await controller.ChangePassword(CreateBody(null));
 
         result.Should().BeOfType<NoContentResult>();
     }
 
     [Test]
-    public void MissingCurrentPassword_WhenTheAcceptanceDateHasPassed_ShouldAnswerBadRequest()
+    public async Task MissingCurrentPassword_WhenTheAcceptanceDateHasPassed_ShouldAnswerBadRequest()
     {
         new SecurityManagementOptions().AllowMissingCurrentPasswordOnPasswordChangeUntil(DateTimeOffset.UtcNow.AddDays(-1));
         UseNewRequest(someUserId);
 
-        var result = controller.ChangePassword(CreateBody(null));
+        var result = await controller.ChangePassword(CreateBody(null));
 
         result.Should().BeOfType<BadRequestObjectResult>();
-        userService.DidNotReceiveWithAnyArgs().ChangeOwnPasswordAsync(default, default, default, default, default);
+        await userService.DidNotReceiveWithAnyArgs().ChangeOwnPasswordAsync(default, default, default, default, default);
+    }
+
+    [Test]
+    public async Task PasswordHashingBusy_WhenChangingPassword_ShouldAnswerServiceUnavailableWithRetryAfter()
+    {
+        userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), RightPassword, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new PasswordHashingBusyException());
+
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
+
+        result.Should().BeOfType<StatusCodeResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+        controller.Response.Headers.RetryAfter.ToString().Should().Be("5");
+    }
+
+    [Test]
+    public async Task SixBusyPasswordChanges_WhenTryingAgain_ShouldNotBeSlowedDown()
+    {
+        userService.ChangeOwnPasswordAsync(Arg.Any<Guid>(), Arg.Any<string>(), WrongPassword, Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new PasswordHashingBusyException());
+        await FailCurrentPasswordChecksAsync(someUserId, 6);
+        UseNewRequest(someUserId);
+
+        var result = await controller.ChangePassword(CreateBody(RightPassword));
+
+        result.Should().BeOfType<NoContentResult>();
     }
 
     private void UseNewRequest(Guid userId)
@@ -301,6 +329,7 @@ public class UserManagementControllerPasswordThrottlingTests
             RequestServices = new ServiceCollection()
                 .AddSingleton(throttle)
                 .AddSingleton(currentUserService)
+                .AddSingleton(TestPasswordRules.Create())
                 .BuildServiceProvider(),
             User = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim(JwtRegisteredClaimNames.Sid, userId.ToString()), new Claim(ClaimTypes.Role, SecurityRoles.User)], "Test")),
@@ -308,12 +337,12 @@ public class UserManagementControllerPasswordThrottlingTests
         controller.ControllerContext = new ControllerContext { HttpContext = httpContext };
     }
 
-    private void FailCurrentPasswordChecks(Guid userId, int count)
+    private async Task FailCurrentPasswordChecksAsync(Guid userId, int count)
     {
         for (var attempt = 0; attempt < count; attempt++)
         {
             UseNewRequest(userId);
-            controller.ChangePassword(CreateBody(WrongPassword));
+            await controller.ChangePassword(CreateBody(WrongPassword));
         }
     }
 
@@ -322,8 +351,8 @@ public class UserManagementControllerPasswordThrottlingTests
         return new UserPassword
         {
             CurrentPassword = currentPassword,
-            Password = "newPassword",
-            PasswordConfirmation = "newPassword",
+            Password = "Valid-Passw0rd-1",
+            PasswordConfirmation = "Valid-Passw0rd-1",
         };
     }
 

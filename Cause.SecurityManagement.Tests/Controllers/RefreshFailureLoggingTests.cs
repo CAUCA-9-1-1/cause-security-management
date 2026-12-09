@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
 using Cause.SecurityManagement.Controllers;
@@ -67,12 +68,24 @@ public class RefreshFailureLoggingTests
         logger.CapturedText.Should().Contain(SomeUserId);
     }
 
+    [Test]
+    public async Task CancelledRequest_WhenRefreshingThroughController_ShouldRethrowAndLogNothing()
+    {
+        var logger = new CapturingLogger<AuthenticationController>();
+        var controller = CreateUserController(logger, new OperationCanceledException());
+
+        var act = () => controller.GetNewAccessTokenAsync(tokens);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        logger.CapturedText.Should().BeEmpty();
+    }
+
     [TestCaseSource(nameof(ExternalSystemRefreshFailures))]
     public async Task ExternalSystemRefreshFailure_WhenRefreshingThroughController_ShouldNotLogAnyTokenValue(Exception failure)
     {
         var logger = new CapturingLogger<ExternalSystemAuthenticationController>();
         var service = Substitute.For<IExternalSystemAuthenticationService>();
-        service.RefreshAccessTokenAsync(AccessToken, RefreshToken).ThrowsAsync(failure);
+        service.RefreshAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         var controller = new ExternalSystemAuthenticationController(service, logger)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
@@ -87,7 +100,7 @@ public class RefreshFailureLoggingTests
     private static AuthenticationController CreateUserController(ILogger<AuthenticationController> logger, Exception failure)
     {
         var userTokenRefresher = Substitute.For<IUserTokenRefresher>();
-        userTokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken).ThrowsAsync(failure);
+        userTokenRefresher.GetNewAccessTokenAsync(AccessToken, RefreshToken, Arg.Any<CancellationToken>()).ThrowsAsync(failure);
         return new AuthenticationController(
             Substitute.For<ICurrentUserService>(),
             Substitute.For<IUserAuthenticator>(),

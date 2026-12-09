@@ -1,5 +1,6 @@
 using Cause.SecurityManagement.Core.Services;
 using Cause.SecurityManagement.Core.Services.Management;
+using Cause.SecurityManagement.Core.Services.Passwords;
 using Cause.SecurityManagement.Models;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using System;
@@ -34,6 +35,12 @@ public class SecurityManagementOptions
     /// <see cref="UseCurrentPasswordValidationOnPasswordChange"/> and <see cref="DisableCurrentPasswordValidationOnPasswordChange"/>.
     /// </summary>
     public static DateTimeOffset? MissingCurrentPasswordAcceptedUntil { get; private set; }
+
+    internal int PasswordHashingConcurrency { get; private set; } = PasswordHashingGate.DefaultConcurrency;
+
+    internal TimeSpan PasswordHashingWaitLimit { get; private set; } = PasswordHashingGate.DefaultWaitLimit;
+
+    internal PasswordRuleOptions PasswordRules { get; } = new();
 
     public static bool AuthenticationThrottlingIsEnabled { get; private set; } = true;
     public static bool LogonThrottlingIsEnabled { get; private set; } = true;
@@ -139,6 +146,52 @@ public class SecurityManagementOptions
     {
         ValidateCurrentPasswordOnPasswordChange = true;
         MissingCurrentPasswordAcceptedUntil = until;
+    }
+
+    /// <summary>
+    /// Sets how many password hashes (PBKDF2) may run at once in the service provider; the default is half the
+    /// processor count, at least one. Extra logins and password changes wait for a free slot, up to the limit set with
+    /// <see cref="SetPasswordHashingWaitLimit"/>. The gate is created by the first <c>InjectSecurityServices</c> call
+    /// of a service collection: a later call does not change it.
+    /// </summary>
+    /// <param name="concurrency">The number of hashes that may run at once; at least one.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="concurrency"/> is less than one.</exception>
+    public void SetPasswordHashingConcurrency(int concurrency)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(concurrency, 1);
+        PasswordHashingConcurrency = concurrency;
+    }
+
+    /// <summary>
+    /// Sets how long a password hash waits for a free slot before it gives up with
+    /// <see cref="PasswordHashingBusyException"/>, which the library's login and password endpoints answer with 503
+    /// and a Retry-After header; the default is 30 seconds. The gate is created by the first
+    /// <c>InjectSecurityServices</c> call of a service collection: a later call does not change it.
+    /// </summary>
+    /// <param name="waitLimit">The longest wait; more than zero.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="waitLimit"/> is zero or negative.</exception>
+    public void SetPasswordHashingWaitLimit(TimeSpan waitLimit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(waitLimit, TimeSpan.Zero);
+        PasswordHashingWaitLimit = waitLimit;
+    }
+
+    /// <summary>
+    /// Changes the rules that a new password must meet; the defaults are the rules of the Cauca password selection
+    /// field. Existing passwords are never checked.
+    /// </summary>
+    /// <param name="configure">Changes the rules.</param>
+    public void ConfigurePasswordRules(Action<PasswordRuleOptions> configure)
+    {
+        configure(PasswordRules);
+    }
+
+    /// <summary>
+    /// Accepts any new password.
+    /// </summary>
+    public void DisablePasswordRules()
+    {
+        PasswordRules.IsEnabled = false;
     }
 
     internal static bool MissingCurrentPasswordIsAccepted(DateTimeOffset now)
