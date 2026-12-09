@@ -19,6 +19,9 @@
     <Copyright>CAUCA 9-1-1 (c) 2025</Copyright>
     <PackageTags>Cause Security Management Core AspNetCore Cauca</PackageTags>
     <PackageReleaseNotes>
+11.2.0-preview1 - Pre-release for validation in one or two applications before 11.2.0. It carries the
+11.2.0 changes below. All published packages must be upgraded together.
+
 11.2.0 - Credentials and sessions. Breaking changes, all described in the README section "Upgrading to
 11.2". 11.2 reads both the 11.1 and the new stored formats, and writes the 11.1 formats by default. A host
 writes the new formats from the date set in SecurityConfiguration.WriteNewStoredSecretFormatsFrom
@@ -76,7 +79,7 @@ Microsoft.AspNetCore.Authentication.JwtBearer and Cause.Core.DataLayerExtensions
 All published packages must be upgraded together. See
 docs/adr/records/2026-11-23-multi-target-frameworks-and-central-package-management.md.
     </PackageReleaseNotes>
-    <Version>11.2.0</Version>
+    <Version>11.2.0-preview1</Version>
     <Configurations>Debug;Release;NuGet</Configurations>
     <AssemblyVersion>11.2.0</AssemblyVersion>
     <FileVersion>11.2.0</FileVersion>
